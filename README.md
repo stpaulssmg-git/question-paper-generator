@@ -685,7 +685,7 @@ Print or distribute
 The current PHP application defines:
 
 ```text
-APP_VERSION = v2.7.6
+APP_VERSION = v3.0
 ```
 
 ---

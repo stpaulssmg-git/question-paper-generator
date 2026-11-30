@@ -337,7 +337,7 @@
         }
 
         // App configuration constants
-        define('APP_VERSION', 'v2.7.7');
+        define('APP_VERSION', 'v3.0');
         define('SCHOOL_NAME', "St. Paul's English School");
         define('ADDRESS', "NSD Compound, Savalanga Road");
         define('CITY_NAME', "Shivamogga");
