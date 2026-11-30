@@ -46,6 +46,45 @@
     }
     }
 
+    $settingsFile = $dataRoot . '/settings.json';
+
+    function loadAppSettings(): array
+    {
+    global $settingsFile;
+    $defaults = [
+        'allow_basket_question_edit' => true,
+    ];
+    if (! file_exists($settingsFile)) {
+        return $defaults;
+    }
+
+    $data = json_decode((string) file_get_contents($settingsFile), true);
+    return is_array($data) ? array_merge($defaults, $data) : $defaults;
+    }
+
+    function saveAppSettings(array $settings): void
+    {
+    global $settingsFile;
+    $tmp = $settingsFile . '.tmp';
+    if (file_put_contents($tmp, json_encode($settings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), LOCK_EX) === false) {
+        throw new RuntimeException('Cannot write settings file. Ensure the data folder is writable.');
+    }
+    if (! rename($tmp, $settingsFile)) {
+        @unlink($tmp);
+        throw new RuntimeException('Cannot update settings file. Ensure the data folder is writable.');
+    }
+    }
+
+    function canEditBasketQuestions(): bool
+    {
+    if (isAdmin()) {
+        return true;
+    }
+
+    $settings = loadAppSettings();
+    return ! empty($settings['allow_basket_question_edit']);
+    }
+
     if (! file_exists($userFile)) {
     saveUsers([[
         'id'            => 1,
@@ -173,6 +212,8 @@
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Login - Question Paper Generator</title>
+        <link rel="icon" type="image/svg+xml" href="favicon.svg">
+        <link rel="alternate icon" type="image/x-icon" href="favicon.ico">
         <style>
             body { font-family: Cambria, "Cambria Math", serif; background: #f6f7f9; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
             .login-box { background: #fff; padding: 30px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); width: 100%; max-width: 350px; text-align: center; }
@@ -469,32 +510,36 @@
                         continue;
                     }
 
-                    if (in_array($cleanVal, ['chaptername', 'chapter', 'chapterid'])) {
+                    if (in_array($cleanVal, ['chaptername', 'chapter', 'chapterid', 'lessonpoem'])) {
                         $tempMap['Chapter'] = $colLetter;
-                    } elseif (in_array($cleanVal, ['qno', 'questionno'])) {
+                    } elseif (in_array($cleanVal, ['qno', 'questionno', 'questionnumber'])) {
                         $tempMap['QNo'] = $colLetter;
-                    } elseif (in_array($cleanVal, ['questiontype', 'category', 'type'])) {
+                    } elseif ($cleanVal === 'category') {
                         $tempMap['Category'] = $colLetter;
+                    } elseif (in_array($cleanVal, ['questiontype', 'type'])) {
+                        if (! isset($tempMap['Category'])) {
+                    $tempMap['Category'] = $colLetter;
+                        }
                     } elseif (in_array($cleanVal, ['marks', 'mark', 'weightage'])) {
                         $tempMap['Marks'] = $colLetter;
                     } elseif (in_array($cleanVal, ['difficulty', 'difficultylevel'])) {
                         $tempMap['Difficulty'] = $colLetter;
                     } elseif (in_array($cleanVal, ['questiontext', 'question', 'qtext'])) {
                         $tempMap['Question'] = $colLetter;
-                    } elseif ($cleanVal === 'optiona') {
+                    } elseif (in_array($cleanVal, ['optiona', 'mcqoptiona'])) {
                         $tempMap['OptionA'] = $colLetter;
-                    } elseif ($cleanVal === 'optionb') {
+                    } elseif (in_array($cleanVal, ['optionb', 'mcqoptionb'])) {
                         $tempMap['OptionB'] = $colLetter;
-                    } elseif ($cleanVal === 'optionc') {
+                    } elseif (in_array($cleanVal, ['optionc', 'mcqoptionc'])) {
                         $tempMap['OptionC'] = $colLetter;
-                    } elseif ($cleanVal === 'optiond') {
+                    } elseif (in_array($cleanVal, ['optiond', 'mcqoptiond'])) {
                         $tempMap['OptionD'] = $colLetter;
                     } elseif ($cleanVal === 'correctoption') {
                         $tempMap['CorrectOption'] = $colLetter;
                         if (! isset($tempMap['Answer'])) {
                     $tempMap['Answer'] = $colLetter;
                         }
-                    } elseif (in_array($cleanVal, ['answer', 'answertext'])) {
+                    } elseif (in_array($cleanVal, ['answer', 'answertext', 'answerkey', 'answerkeyanswer', 'answerkeymodelanswer', 'answermodelanswer'])) {
                         $tempMap['Answer']     = $colLetter;
                         $tempMap['AnswerText'] = $colLetter;
                     }
@@ -518,8 +563,61 @@
             return $banks;
         }
 
+        /**
+         * Collects saved JSON question papers for the Load / Manage Saved Papers dropdown.
+         */
+        function collectSavedPapers(string $folder, string $ownerFolderKey): array
+        {
+            $savedPapersList   = [];
+            $existingFileNames = [];
+            if (! is_dir($folder)) {
+                return [$savedPapersList, $existingFileNames];
+            }
+
+            // New QPs are stored directly in the user's folder. Also read legacy
+            // date-based subfolders so previously saved papers remain available.
+            $files = array_merge(
+                glob($folder . '/*.json') ?: [],
+                glob($folder . '/*/*.json') ?: []
+            );
+            $files = array_values(array_unique($files));
+            usort($files, function ($a, $b) {return filemtime($b) <=> filemtime($a);});
+
+            $safeOwnerKey = safeFolderKey($ownerFolderKey);
+            foreach ($files as $file) {
+                $relativeName = (dirname($file) === $folder)
+                    ? basename($file)
+                    : basename(dirname($file)) . '/' . basename($file);
+                $relPath      = 'saved_papers/' . $safeOwnerKey . '/' . $relativeName;
+                $fileNameOnly = pathinfo($file, PATHINFO_FILENAME);
+                $savedPapersList[] = [
+                    'path'  => $relPath,
+                    'label' => $fileNameOnly,
+                ];
+                $folderName                       = basename(dirname($file));
+                $existingFileNames[$folderName][] = strtolower($fileNameOnly);
+            }
+
+            return [$savedPapersList, $existingFileNames];
+        }
+
+        function formatQuestionBankLoadError(string $baseMessage, Throwable $e, string $bankName = ''): string
+        {
+            $label = $bankName !== '' ? ' (' . $bankName . ')' : '';
+            error_log('Question bank load failed' . $label . ': ' . $e->getMessage());
+
+            if (! class_exists('ZipArchive')) {
+                return $baseMessage . ' PHP "zip" extension (ZipArchive) is not enabled in php.ini. Enable extension=zip and restart Apache.';
+            }
+
+            return $baseMessage;
+        }
+
         function loadQuestionBank(string $path): array
         {
+            if (! class_exists('ZipArchive')) {
+                throw new RuntimeException('PHP zip extension (ZipArchive) is not enabled.');
+            }
             $questions   = [];
             $spreadsheet = IOFactory::load($path);
             $sheet       = getQuestionsSheet($spreadsheet);
@@ -1001,8 +1099,15 @@
         }
 
         $csrf                       = csrfToken();
-        $message                    = '';
-        $messageType                = '';
+        $message     = '';
+        $messageType = '';
+        $flashTarget = '';
+        if (! empty($_SESSION['flash_message'])) {
+            $message     = (string) $_SESSION['flash_message'];
+            $messageType = (string) ($_SESSION['flash_type'] ?? 'success');
+            $flashTarget = (string) ($_SESSION['flash_target'] ?? '');
+            unset($_SESSION['flash_message'], $_SESSION['flash_type'], $_SESSION['flash_target']);
+        }
         $justAddedId                = null;
         $focusBasketId              = null;
         $editingBasketId            = null;
@@ -1035,6 +1140,10 @@
         /* Delete Question Bank */
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_bank'])) {
             verifyCsrf();
+            if (! isAdmin()) {
+                http_response_code(403);
+                exit('Access denied.');
+            }
 
             $deleteBankName = trim((string) ($_POST['delete_bank_name'] ?? ''));
             $deleteBankName = basename($deleteBankName);
@@ -1127,7 +1236,7 @@
             try {
                 $questions = loadQuestionBank($bankFolder . '/' . basename($selectedBank));
             } catch (Throwable $e) {
-                $message     = 'Could not load the selected question bank.';
+                $message     = formatQuestionBankLoadError('Could not load the selected question bank.', $e, $selectedBank);
                 $messageType = 'error';
             }
         }
@@ -1150,33 +1259,8 @@
         }
 
         /* Fetch Saved JSON Papers */
-        $savedPapersList   = [];
-        $existingFileNames = [];
-        if (is_dir($savedPapersFolder)) {
-            // New QPs are stored directly in the user's folder. Also read legacy
-            // date-based subfolders so previously saved papers remain available.
-            $files = array_merge(
-                glob($savedPapersFolder . '/*.json') ?: [],
-                glob($savedPapersFolder . '/*/*.json') ?: []
-            );
-            $files = array_values(array_unique($files));
-            usort($files, function ($a, $b) {return filemtime($b) <=> filemtime($a);});
-            foreach ($files as $file) {
-                $relativeName = (dirname($file) === $savedPapersFolder)
-                    ? basename($file)
-                    : basename(dirname($file)) . '/' . basename($file);
-                $relPath           = 'saved_papers/' . safeFolderKey($activeOwner['folder_key']) . '/' . $relativeName;
-                $dateLabel         = date('Y-m-d H:i', filemtime($file));
-                $savedPapersList[] = [
-                    'path'  => $relPath,
-                    'label' => basename($file) . ' (' . $dateLabel . ')',
-                ];
-                $folderName                       = basename(dirname($file));
-                $fileNameOnly                     = basename($file, '.json');
-                $existingFileNames[$folderName][] = strtolower($fileNameOnly);
-            }
-        }
-        $existingFileNamesJson = json_encode($existingFileNames);
+        [$savedPapersList, $existingFileNames] = collectSavedPapers($savedPapersFolder, $activeOwner['folder_key']);
+        $existingFileNamesJson                 = json_encode($existingFileNames);
 
         /* Change own password */
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
@@ -1247,6 +1331,10 @@
         /* Import XLSX */
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['import_bank'])) {
             verifyCsrf();
+            if (! isAdmin()) {
+                http_response_code(403);
+                exit('Access denied.');
+            }
 
             if (! isset($_FILES['question_bank']) || $_FILES['question_bank']['error'] !== UPLOAD_ERR_OK) {
                 $message     = 'Please select an XLSX file.';
@@ -1291,7 +1379,7 @@
                     exit;
                         }
                     } catch (Throwable $e) {
-                        $message     = 'Could not read the Excel file. Please check that it is a valid XLSX.';
+                        $message     = formatQuestionBankLoadError('Could not read the Excel file. Please check that it is a valid XLSX.', $e, $originalName ?? '');
                         $messageType = 'error';
                     }
                 }
@@ -1329,7 +1417,9 @@
                     $folderKey   = $baseFolder;
                     $n           = 2;
                     $usedFolders = array_map(fn($u) => (string) $u['folder_key'], $users);
-                    while (in_array($folderKey, $usedFolders, true)) {
+                    while (in_array($folderKey, $usedFolders, true)
+                        || is_dir($allQuestionBanksRoot . '/' . $folderKey)
+                        || is_dir($allSavedPapersRoot . '/' . $folderKey)) {
                         $folderKey = $baseFolder . '_' . $n++;
                     }
 
@@ -1436,11 +1526,65 @@
                     saveUsers($users);
                     $message     = 'Teacher password reset successfully.';
                     $messageType = 'success';
+                } elseif ($adminAction === 'delete_teacher') {
+                    $teacherId    = (int) ($_POST['teacher_id'] ?? 0);
+                    $deletedUser  = null;
+                    $updatedUsers = [];
+                    foreach ($users as $u) {
+                        if ((int) ($u['id'] ?? 0) === $teacherId && ($u['role'] ?? '') === 'teacher') {
+                    $deletedUser = $u;
+                    continue;
+                        }
+                        $updatedUsers[] = $u;
+                    }
+                    if ($deletedUser === null) {
+                        throw new RuntimeException('Teacher account not found.');
+                    }
+
+                    saveUsers($updatedUsers);
+                    if ($activeOwnerId === $teacherId) {
+                        $activeOwnerId               = (int) $loggedInUser['id'];
+                        $_SESSION['active_owner_id'] = $activeOwnerId;
+                        $activeOwner                 = $loggedInUser;
+                        $bankFolder                  = $allQuestionBanksRoot . '/' . safeFolderKey($activeOwner['folder_key']);
+                        $savedPapersFolder           = $allSavedPapersRoot . '/' . safeFolderKey($activeOwner['folder_key']);
+                        $questionBanks               = getQuestionBanks($bankFolder);
+                        [$savedPapersList, $existingFileNames] = collectSavedPapers($savedPapersFolder, $activeOwner['folder_key']);
+                        $existingFileNamesJson                 = json_encode($existingFileNames);
+                        $selectedBank                          = '';
+                        $questions                             = [];
+                        $newQuestionAutocompleteRows           = [];
+                        $_SESSION['selected_bank']             = '';
+                        $_SESSION['creating_new_bank']         = false;
+                        $_SESSION['basket']                    = [];
+                        $_SESSION['doc_config']                = [];
+                        $_SESSION['section_order']             = [];
+                        $_SESSION['section_heading']           = [];
+                        $_SESSION['loaded_paper_path']         = '';
+                    }
+                    $message     = 'User "' . ($deletedUser['display_name'] ?? $deletedUser['username'] ?? '') . '" deleted successfully.';
+                    $messageType = 'success';
+                } elseif ($adminAction === 'toggle_basket_question_edit') {
+                    $settings                               = loadAppSettings();
+                    $newState                               = empty($settings['allow_basket_question_edit']);
+                    $settings['allow_basket_question_edit'] = $newState;
+                    saveAppSettings($settings);
+                    $message     = 'Basket question editing for non-admin users is now ' . ($newState ? 'enabled' : 'disabled') . '.';
+                    $messageType = 'success';
                 }
             } catch (Throwable $e) {
                 $message     = 'Could not update teacher account: ' . $e->getMessage();
                 $messageType = 'error';
             }
+
+            $_SESSION['flash_message'] = $message;
+            $_SESSION['flash_type']    = $messageType;
+            $_SESSION['flash_target']  = 'admin_teachers';
+            $redirectUrl               = basename($_SERVER['PHP_SELF'])
+                . ($selectedBank !== '' ? '?bank=' . urlencode($selectedBank) : '')
+                . '#admin-teachers';
+            header('Location: ' . $redirectUrl);
+            exit;
         }
 
         /* Actions */
@@ -1626,29 +1770,8 @@
                         $messageType = 'success';
 
                         // Refresh saved papers list for UI
-                        $savedPapersList   = [];
-                        $existingFileNames = [];
-                        $files             = array_merge(
-                    glob($saveFolder . '/*.json') ?: [],
-                    glob($saveFolder . '/*/*.json') ?: []
-                        );
-                        $files = array_values(array_unique($files));
-                        if ($files) {
-                    usort($files, function ($a, $b) {return filemtime($b) <=> filemtime($a);});
-                    foreach ($files as $file) {
-                        $relativeName = (dirname($file) === $saveFolder)
-                            ? basename($file)
-                            : basename(dirname($file)) . '/' . basename($file);
-                        $relPath           = 'saved_papers/' . safeFolderKey($activeOwner['folder_key']) . '/' . $relativeName;
-                        $dateLabel         = date('Y-m-d H:i', filemtime($file));
-                        $savedPapersList[] = ['path' => $relPath, 'label' => basename($file) . ' (' . $dateLabel . ')'];
-
-                        $folderName                       = basename(dirname($file));
-                        $fileNameOnly                     = basename($file, '.json');
-                        $existingFileNames[$folderName][] = strtolower($fileNameOnly);
-                    }
-                        }
-                        $existingFileNamesJson = json_encode($existingFileNames);
+                        [$savedPapersList, $existingFileNames] = collectSavedPapers($saveFolder, $activeOwner['folder_key']);
+                        $existingFileNamesJson                 = json_encode($existingFileNames);
                         $scrollToBasket        = true;
 
                         // Handle chained action if triggered via the Save/Discard prompt modal
@@ -1668,17 +1791,24 @@
                         $_SESSION['selected_bank']     = $afterSaveTarget;
                         $selectedBank                  = $afterSaveTarget;
                         $questions                     = [];
+                        $bankSwitchLoadError           = '';
                         if ($selectedBank !== '') {
                             try {
                                 $questions = loadQuestionBank($bankFolder . '/' . basename($selectedBank));
                             } catch (Throwable $e) {
-                                $questions = [];
+                                $questions           = [];
+                                $bankSwitchLoadError = formatQuestionBankLoadError('Could not load Question Bank "' . $selectedBank . '".', $e, $selectedBank);
                             }
                         }
                         $resetFiltersOnBankSwitch   = true;
                         $scrollToBasket             = false;
-                        $scrollToAvailableQuestions = ($selectedBank !== '');
-                        $message                    .= ' | Basket cleared and loaded Question Bank: ' . ($selectedBank ?: 'None');
+                        $scrollToAvailableQuestions = ($selectedBank !== '' && $bankSwitchLoadError === '');
+                        if ($bankSwitchLoadError !== '') {
+                            $message    .= ' | ' . $bankSwitchLoadError;
+                            $messageType = 'error';
+                        } else {
+                            $message .= ' | Basket cleared and loaded Question Bank: ' . ($selectedBank ?: 'None');
+                        }
                     }
                         } elseif ($afterSaveAction === 'load_paper' && $afterSaveTarget !== '') {
                     $chainedSaveMessage        = $message;
@@ -1781,7 +1911,7 @@
                             $questions = loadQuestionBank($bankFolder . '/' . basename($selectedBank));
                         } catch (Throwable $e) {
                             $questions   = [];
-                            $bankWarning = ' (Warning: Could not read linked Question Bank "' . $linkedBank . '".)';
+                            $bankWarning = ' (Warning: ' . formatQuestionBankLoadError('Could not read linked Question Bank "' . $linkedBank . '".', $e, $linkedBank) . ')';
                         }
                     } else {
                         $selectedBank              = '';
@@ -1895,28 +2025,8 @@
                         $messageType = 'success';
 
                         // Refresh saved papers list after deletion
-                        $savedPapersList   = [];
-                        $existingFileNames = [];
-                        $files             = array_merge(
-                    glob($savedPapersFolder . '/*.json') ?: [],
-                    glob($savedPapersFolder . '/*/*.json') ?: []
-                        );
-                        $files = array_values(array_unique($files));
-                        if ($files) {
-                    usort($files, function ($a, $b) {return filemtime($b) <=> filemtime($a);});
-                    foreach ($files as $file) {
-                        $relativeName = (dirname($file) === $savedPapersFolder)
-                            ? basename($file)
-                            : basename(dirname($file)) . '/' . basename($file);
-                        $relPath                          = 'saved_papers/' . safeFolderKey($activeOwner['folder_key']) . '/' . $relativeName;
-                        $dateLabel                        = date('Y-m-d H:i', filemtime($file));
-                        $savedPapersList[]                = ['path' => $relPath, 'label' => basename($file) . ' (' . $dateLabel . ')'];
-                        $folderName                       = basename(dirname($file));
-                        $fileNameOnly                     = basename($file, '.json');
-                        $existingFileNames[$folderName][] = strtolower($fileNameOnly);
-                    }
-                        }
-                        $existingFileNamesJson = json_encode($existingFileNames);
+                        [$savedPapersList, $existingFileNames] = collectSavedPapers($savedPapersFolder, $activeOwner['folder_key']);
+                        $existingFileNamesJson                 = json_encode($existingFileNames);
                     } else {
                         $message     = 'File not found on server.';
                         $messageType = 'error';
@@ -1974,9 +2084,15 @@
             }
 
             if (isset($_POST['edit_id'])) {
-                $editId          = (string) $_POST['edit_id'];
-                $editingBasketId = $editId;
-                $scrollToBasket  = false;
+                if (! canEditBasketQuestions()) {
+                    $message        = 'Editing questions in the basket is disabled by the Administrator.';
+                    $messageType    = 'error';
+                    $scrollToBasket = true;
+                } else {
+                    $editId          = (string) $_POST['edit_id'];
+                    $editingBasketId = $editId;
+                    $scrollToBasket  = false;
+                }
             }
 
             if (isset($_POST['cancel_edit'])) {
@@ -1985,20 +2101,26 @@
             }
 
             if (isset($_POST['save_edit'])) {
-                $idToSave = (string) $_POST['save_edit'];
-                if (isset($_SESSION['basket'][$idToSave])) {
-                    $_SESSION['basket'][$idToSave]['Question']   = sanitizeQuestionHtml((string) ($_POST['edited_question'] ?? ''));
-                    $_SESSION['basket'][$idToSave]['OptionA']    = trim($_POST['edited_option_a'] ?? ($_POST['edited_bank_option_a'] ?? ''));
-                    $_SESSION['basket'][$idToSave]['OptionB']    = trim($_POST['edited_option_b'] ?? ($_POST['edited_bank_option_b'] ?? ''));
-                    $_SESSION['basket'][$idToSave]['OptionC']    = trim($_POST['edited_option_c'] ?? ($_POST['edited_bank_option_c'] ?? ''));
-                    $_SESSION['basket'][$idToSave]['OptionD']    = trim($_POST['edited_option_d'] ?? ($_POST['edited_bank_option_d'] ?? ''));
-                    $_SESSION['basket'][$idToSave]['Category']   = trim($_POST['edited_category'] ?? $_SESSION['basket'][$idToSave]['Category']);
-                    $_SESSION['basket'][$idToSave]['Marks']      = trim($_POST['edited_marks'] ?? $_SESSION['basket'][$idToSave]['Marks']);
-                    $_SESSION['basket'][$idToSave]['Difficulty'] = trim($_POST['edited_difficulty'] ?? $_SESSION['basket'][$idToSave]['Difficulty']);
-                    $justAddedId                                 = $idToSave;
-                    $focusBasketId                               = $idToSave;
+                if (! canEditBasketQuestions()) {
+                    $message        = 'Editing questions in the basket is disabled by the Administrator.';
+                    $messageType    = 'error';
+                    $scrollToBasket = true;
+                } else {
+                    $idToSave = (string) $_POST['save_edit'];
+                    if (isset($_SESSION['basket'][$idToSave])) {
+                        $_SESSION['basket'][$idToSave]['Question']   = sanitizeQuestionHtml((string) ($_POST['edited_question'] ?? ($_POST['edited_bank_question'] ?? '')));
+                        $_SESSION['basket'][$idToSave]['OptionA']    = trim($_POST['edited_option_a'] ?? ($_POST['edited_bank_option_a'] ?? ''));
+                        $_SESSION['basket'][$idToSave]['OptionB']    = trim($_POST['edited_option_b'] ?? ($_POST['edited_bank_option_b'] ?? ''));
+                        $_SESSION['basket'][$idToSave]['OptionC']    = trim($_POST['edited_option_c'] ?? ($_POST['edited_bank_option_c'] ?? ''));
+                        $_SESSION['basket'][$idToSave]['OptionD']    = trim($_POST['edited_option_d'] ?? ($_POST['edited_bank_option_d'] ?? ''));
+                        $_SESSION['basket'][$idToSave]['Category']   = trim($_POST['edited_category'] ?? ($_POST['edited_bank_category'] ?? $_SESSION['basket'][$idToSave]['Category']));
+                        $_SESSION['basket'][$idToSave]['Marks']      = trim($_POST['edited_marks'] ?? ($_POST['edited_bank_marks'] ?? $_SESSION['basket'][$idToSave]['Marks']));
+                        $_SESSION['basket'][$idToSave]['Difficulty'] = trim($_POST['edited_difficulty'] ?? ($_POST['edited_bank_difficulty'] ?? $_SESSION['basket'][$idToSave]['Difficulty']));
+                        $justAddedId                                 = $idToSave;
+                        $focusBasketId                               = $idToSave;
+                    }
+                    $scrollToBasket = true;
                 }
-                $scrollToBasket = true;
             }
 
             if (isset($_POST['clear_basket'])) {
@@ -2029,9 +2151,8 @@
             if (isset($_POST['save_bank_meta'])) {
                 $idToSave  = (int) $_POST['save_bank_meta'];
                 $metaField = trim((string) ($_POST['meta_field'] ?? ''));
-                $newValue  = trim((string) ($_POST['edited_bank_meta'] ?? ''));
-                // Available Questions inline metadata is always stored in uppercase.
-                $newValue    = strtoupper($newValue);
+                $newValue    = trim((string) ($_POST['edited_bank_meta'] ?? ''));
+                // Preserve the exact casing entered in inline metadata edits.
                 $allowedMeta = ['Category' => 'Category', 'Marks' => 'Marks', 'Difficulty' => 'Difficulty'];
                 if (! isset($questions[$idToSave]) || ! isset($allowedMeta[$metaField])) {
                     $message     = 'Invalid metadata edit request.';
@@ -2107,8 +2228,7 @@
                 $idToSave = (int) $_POST['save_bank_chapter'];
                 if (isset($questions[$idToSave])) {
                     $newChapter = trim((string) ($_POST['edited_bank_chapter'] ?? ''));
-                    // Available Questions inline Chapter edits are always stored in uppercase.
-                    $newChapter = strtoupper($newChapter);
+                    // Preserve the exact casing entered in inline Chapter edits.
                     if ($newChapter === '') {
                         $message     = 'Chapter cannot be empty.';
                         $messageType = 'error';
@@ -2174,11 +2294,10 @@
                     $newOptD = trim($_POST['edited_bank_option_d'] ?? '');
 
                     // New editable fields
-                    $newCat   = strtoupper(trim($_POST['edited_bank_category'] ?? ''));
+                    // Preserve Category casing when editing a question.
+                    $newCat   = trim($_POST['edited_bank_category'] ?? '');
                     $newMarks = strtoupper(trim($_POST['edited_bank_marks'] ?? ''));
                     $newDiff  = strtoupper(trim($_POST['edited_bank_difficulty'] ?? ''));
-                    // Category, Marks and Difficulty in the Available Questions full Edit form
-                    // are always stored in uppercase in the Excel bank and linked Basket copy.
 
                     $rowNum  = $questions[$idToSave]['_ExcelRow'];
                     $qCol    = $questions[$idToSave]['_ColMap']['Question'] ?? 'F';
@@ -2674,6 +2793,23 @@
         $selectedDifficulty = $resetFiltersOnBankSwitch ? 'All' : ($_GET['difficulty'] ?? 'All');
         $searchQuery        = $resetFiltersOnBankSwitch ? '' : trim($_GET['search'] ?? '');
 
+        $locateBankId         = null;
+        $locateClearedFilters = false;
+        if (! $resetFiltersOnBankSwitch && isset($_GET['locate_q']) && is_numeric($_GET['locate_q'])) {
+            $candidateLocateId = (int) $_GET['locate_q'];
+            if (isset($questions[$candidateLocateId])) {
+                $locateBankId = $candidateLocateId;
+                if (! matchesFilters($questions[$locateBankId], $selectedCategory, $selectedMarks, $selectedChapter, $selectedDifficulty, $searchQuery)) {
+                    $selectedCategory     = 'All';
+                    $selectedMarks        = 'All';
+                    $selectedChapter      = 'All';
+                    $selectedDifficulty   = 'All';
+                    $searchQuery          = '';
+                    $locateClearedFilters = true;
+                }
+            }
+        }
+
         $categories   = array_values(array_unique(array_column($questions, 'Category')));
         $difficulties = array_values(array_filter(array_unique(array_column($questions, 'Difficulty'))));
         sort($categories, SORT_NATURAL | SORT_FLAG_CASE);
@@ -2713,6 +2849,17 @@
 
         $perPage    = 10;
         $page       = $resetFiltersOnBankSwitch ? 1 : max(1, (int) ($_GET['page'] ?? 1));
+        if ($locateBankId !== null) {
+            $locatePos = array_search($locateBankId, array_keys($filtered), true);
+            if ($locatePos !== false) {
+                $page = (int) floor($locatePos / $perPage) + 1;
+            }
+            if ($locateClearedFilters && $message === '') {
+                $locateQLabel = trim((string) ($questions[$locateBankId]['QNo'] ?? ''));
+                $message      = 'Filters cleared to show Q.' . ($locateQLabel !== '' ? $locateQLabel : (string) ($locateBankId + 1)) . ' in Available Questions.';
+                $messageType  = 'success';
+            }
+        }
         $total      = count($filtered);
         $totalPages = max(1, (int) ceil($total / $perPage));
         $page       = min($page, $totalPages);
@@ -2732,6 +2879,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Question Paper Generator</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" type="image/x-icon" href="favicon.ico">
 <!-- CKEditor 5 Classic Build -->
 <script src="https://cdn.ckeditor.com/ckeditor5/41.4.2/classic/ckeditor.js"></script>
 <style>
@@ -2802,6 +2951,20 @@ select, input[type=file], input[type=text], input[type=number], textarea { font-
 button { font-family: Cambria, "Cambria Math", serif; padding: 5px 10px; cursor: pointer; border: 0; border-radius: 4px; font-weight: bold; font-size: 14px; }
 .primary { background: #1976d2; color: #fff; } .success { background: #28a745; color: #fff; } .danger { background: #c62828; color: #fff; } .secondary { background: #666; color: #fff; } .edit { background: #ef9b22; color: #fff; } .print-preview-btn { background: #3949ab !important; color: #fff !important; } .print-preview-btn:hover { background: #303f9f !important; } .clear-basket-btn { background: #d84315 !important; color: #fff !important; } .clear-basket-btn:hover { background: #bf360c !important; }
 .notice { padding: 10px; border-radius: 4px; margin-bottom: 15px; } .notice.success { background: #dff0d8; color: #245b25; } .notice.error { background: #f8d7da; color: #7a2020; }
+.notice.flash-toast {
+    position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+    z-index: 10040; margin: 0; min-width: 260px; max-width: min(560px, calc(100vw - 24px));
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 14px; border-radius: 8px; border-left: 5px solid currentColor;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2); font-weight: bold;
+    transition: opacity 0.35s ease, transform 0.35s ease;
+}
+.notice.flash-toast.hiding { opacity: 0; transform: translate(-50%, -10px); pointer-events: none; }
+.flash-toast-close {
+    border: 0; background: transparent; color: inherit; font-size: 20px; line-height: 1;
+    padding: 0 4px; cursor: pointer; opacity: 0.75; flex: 0 0 auto;
+}
+.flash-toast-close:hover { opacity: 1; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
 .stat { font-size: 15px; color: #555; margin-bottom: 8px; display: inline-block; }
 
@@ -2980,8 +3143,13 @@ button { font-family: Cambria, "Cambria Math", serif; padding: 5px 10px; cursor:
 
 input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 
-.highlight-row { animation: highlightFade 2.5s ease-out; }
-@keyframes highlightFade { 0% { background-color: #ffeb3b; } 100% { background-color: transparent; } }
+.highlight-row,
+tr.highlight-row > td { animation: highlightFade 2.5s ease-out; }
+@keyframes highlightFade {
+    0% { background-color: #fde047; }
+    35% { background-color: #fef08a; }
+    100% { background-color: transparent; }
+}
 
 .footer { text-align: center; margin-top: 30px; padding: 15px 0; border-top: 1px solid #ddd; font-size: 13px; color: #666; }
 
@@ -3013,8 +3181,30 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 .doc-preview-option-row-2 span { flex: 0 0 50%; box-sizing: border-box; padding-right: 10px; }
 
 /* Modal overlay styling */
-.modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000; justify-content: center; align-items: center; }
+.modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 10020; justify-content: center; align-items: center; }
 .modal-content { background: #fff; padding: 20px; border-radius: 8px; width: 400px; max-width: 90%; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
+
+/* Loading hourglass overlay */
+.loading-overlay {
+    display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+    z-index: 10050; justify-content: center; align-items: center;
+    backdrop-filter: blur(2px);
+}
+.loading-overlay.open { display: flex; }
+.loading-box {
+    background: #fff; padding: 24px 32px; border-radius: 10px;
+    box-shadow: 0 12px 35px rgba(0, 0, 0, 0.25); text-align: center;
+    min-width: 240px; max-width: 90%;
+}
+.loading-hourglass {
+    display: inline-block; font-size: 38px; line-height: 1; margin-bottom: 10px;
+    animation: hourglassFlip 1.4s ease-in-out infinite;
+}
+@keyframes hourglassFlip {
+    0%, 40% { transform: rotate(0deg); }
+    50%, 90% { transform: rotate(180deg); }
+    100% { transform: rotate(360deg); }
+}
 
 /* FEATURE 4: Print-Ready Browser CSS */
 @media print {
@@ -3058,10 +3248,10 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 }
 
 /* Alternate row shading makes individual available questions easier to scan. */
-#available-questions-table > tbody > tr:nth-child(even) > td {
+#available-questions-table > tbody > tr:nth-child(even):not(.highlight-row) > td {
     background: #f7f9fc !important;
 }
-#available-questions-table > tbody > tr:nth-child(odd) > td {
+#available-questions-table > tbody > tr:nth-child(odd):not(.highlight-row) > td {
     background: #ffffff !important;
 }
 #available-questions-table > tbody > tr:first-child > th {
@@ -3091,11 +3281,13 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
     display:none; position:fixed; inset:0; background:rgba(0,0,0,.45);
     z-index:10000; align-items:center; justify-content:center; padding:20px; box-sizing:border-box;
 }
+.teacher-modal-overlay.teacher-modal-top { z-index:10010; }
 .teacher-modal-overlay.open { display:flex; }
 .teacher-modal {
     background:#fff; width:100%; max-width:560px; border-radius:10px;
     box-shadow:0 12px 40px rgba(0,0,0,.28); padding:22px; box-sizing:border-box;
 }
+.teacher-modal.teacher-modal-wide { max-width:840px; max-height:90vh; overflow-y:auto; }
 .teacher-modal-header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:15px; }
 .teacher-modal-header h3 { margin:0; }
 .teacher-modal-close { border:0; background:transparent; font-size:26px; cursor:pointer; line-height:1; padding:2px 7px; }
@@ -3106,11 +3298,318 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 .teacher-modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
 @media (max-width:600px) { .teacher-modal-grid { grid-template-columns:1fr; } .teacher-modal-grid .full { grid-column:auto; } }
 
+/* Compact mobile-app-style header menu */
+.app-header-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; padding-bottom:12px; margin-bottom:16px; border-bottom:2px solid #cbd5e1; }
+.app-brand { display:flex; align-items:center; gap:10px; min-width:0; }
+.app-header-controls { display:flex; align-items:center; gap:10px; flex:0 0 auto; max-width:100%; }
+.app-user-badge { font-size:14px; font-weight:bold; color:#334155; background:#e2e8f0; padding:6px 10px; border-radius:6px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; box-sizing:border-box; }
+.app-logo {
+    display:inline-flex; align-items:center; justify-content:center;
+    width:38px; height:38px; flex:0 0 auto; border-radius:9px;
+    background:linear-gradient(135deg, #1976d2, #0f172a);
+    color:#fff; font-family:system-ui, -apple-system, sans-serif;
+    font-weight:800; font-size:13px; letter-spacing:0.6px;
+    box-shadow:0 2px 6px rgba(15, 23, 42, 0.22);
+    user-select:none;
+}
+.app-logo:hover { opacity:0.95; }
+
+/* Outstanding Basket Summary (Blueprint) card */
+.blueprint-card {
+    background: linear-gradient(180deg, #ffffff 0%, #f5fbf4 100%);
+    border: 1px solid #b8d8b2;
+    border-left: 5px solid #1b5e20;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 16px;
+    box-shadow: 0 3px 12px rgba(27, 94, 32, 0.08);
+}
+.blueprint-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+.blueprint-title {
+    margin: 0;
+    font-size: 17px;
+    font-weight: bold;
+    color: #144519;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.blueprint-title-link {
+    color: inherit;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.blueprint-title-link:hover {
+    text-decoration: underline;
+    color: #0f3d14;
+}
+.blueprint-jump-hint {
+    font-size: 12px;
+    font-weight: bold;
+    color: #1b5e20;
+    background: #e8f5e9;
+    border: 1px solid #b8d8b2;
+    border-radius: 999px;
+    padding: 2px 8px;
+    text-decoration: none !important;
+}
+.q-bank-jump-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: #eef2ff;
+    color: #1e40af;
+    border: 1px solid #bfdbfe;
+    font-weight: bold;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.q-bank-jump-link:hover {
+    background: #dbeafe;
+    border-color: #60a5fa;
+    color: #1e3a8a;
+    text-decoration: underline;
+}
+.blueprint-kpis {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.blueprint-kpi {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: #ffffff;
+    border: 1px solid #c5dec0;
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 13px;
+    color: #2f4f32;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.blueprint-kpi strong {
+    color: #14532d;
+    font-size: 14px;
+}
+.blueprint-kpi.kpi-accent {
+    background: #1b5e20;
+    border-color: #1b5e20;
+    color: #e8f5e9;
+}
+.blueprint-kpi.kpi-accent strong {
+    color: #ffffff;
+}
+.blueprint-table-wrap {
+    overflow-x: auto;
+    border: 1px solid #c5dec0;
+    border-radius: 8px;
+    background: #fff;
+}
+.blueprint-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0;
+    font-size: 14px;
+}
+.blueprint-table th,
+.blueprint-table td {
+    border: 0;
+    border-bottom: 1px solid #e6f0e4;
+    border-right: 1px solid #eef5ec;
+    padding: 8px 10px;
+    vertical-align: middle;
+}
+.blueprint-table th:last-child,
+.blueprint-table td:last-child {
+    border-right: 0;
+}
+.blueprint-table thead th {
+    background: #e8f5e9;
+    color: #144519;
+    font-weight: bold;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    border-bottom: 2px solid #b8d8b2;
+}
+.blueprint-table thead th.bp-total-col {
+    background: #d7ecd5;
+    color: #0f3d14;
+}
+.blueprint-table tbody tr:nth-child(even) {
+    background: #f9fcf8;
+}
+.blueprint-table tbody tr:hover {
+    background: #eef8ed;
+}
+.bp-count-pill {
+    display: inline-block;
+    min-width: 24px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #e3f2fd;
+    color: #0d47a1;
+    font-weight: bold;
+    font-size: 13px;
+}
+button.bp-count-pill.bp-count-link {
+    border: 1px solid #93c5fd;
+    font-family: inherit;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+button.bp-count-pill.bp-count-link:hover {
+    background: #bbdefb;
+    border-color: #1976d2;
+    transform: translateY(-1px);
+}
+button.bp-inline-link {
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font: inherit;
+    font-weight: bold;
+    color: inherit;
+    cursor: pointer;
+    line-height: 1.2;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+button.bp-inline-link:hover {
+    background: rgba(27, 94, 32, 0.12);
+    border-color: #81c784;
+    text-decoration: underline;
+}
+.bp-grand-accent button.bp-inline-link:hover {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.55);
+}
+.bp-zero {
+    color: #cbd5e1;
+    font-weight: normal;
+}
+.bp-weight-cell {
+    min-width: 96px;
+}
+.bp-weight-bar {
+    height: 4px;
+    background: #e2f0df;
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 4px;
+}
+.bp-weight-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #2e7d32, #66bb6a);
+    border-radius: 999px;
+}
+.blueprint-table tfoot td {
+    background: #edf7ec;
+    border-top: 2px solid #9ec996;
+    border-bottom: 0;
+    font-weight: bold;
+    color: #144519;
+}
+.blueprint-table tfoot td.bp-grand-accent {
+    background: #1b5e20;
+    color: #ffffff;
+}
+.app-menu-wrap { position:relative; flex:0 0 auto; }
+.app-menu-btn {
+    display:inline-flex; align-items:center; justify-content:center;
+    width:40px; height:38px; padding:0; border-radius:8px;
+    background:#1e293b; color:#fff; border:1px solid #334155;
+    box-shadow:0 1px 3px rgba(0,0,0,0.12);
+}
+.app-menu-btn:hover { background:#334155; }
+.app-menu-dropdown {
+    display:none; position:absolute; right:0; top:calc(100% + 6px);
+    min-width:240px; background:#fff; border:1px solid #cbd5e1;
+    border-radius:10px; box-shadow:0 10px 28px rgba(15,23,42,0.18);
+    padding:6px; z-index:9500;
+}
+.app-menu-dropdown.open { display:block; }
+.app-menu-item {
+    display:flex; align-items:center; gap:10px; width:100%; box-sizing:border-box;
+    padding:10px 12px; border-radius:7px; text-decoration:none;
+    color:#1e293b; font-weight:bold; font-size:14px; font-family:Cambria, "Cambria Math", serif;
+}
+.app-menu-item:hover { background:#f1f5f9; }
+.app-menu-item.danger-item { color:#c62828; }
+.app-menu-item.danger-item:hover { background:#fef2f2; }
+.app-menu-divider { height:1px; background:#e2e8f0; margin:5px 4px; }
+
+/* Dynamic XLSX value suggestions for Question forms */
+.qb-autocomplete-wrap {
+    position: relative;
+    width: 100%;
+}
+.qb-autocomplete-wrap > input {
+    width: 100% !important;
+    box-sizing: border-box;
+}
+.qb-autocomplete-list {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 2px);
+    z-index: 10050;
+    display: none;
+    max-height: 220px;
+    overflow-y: auto;
+    background: #fff;
+    border: 1px solid #94a3b8;
+    border-radius: 4px;
+    box-shadow: 0 5px 14px rgba(0,0,0,.16);
+    box-sizing: border-box;
+}
+.qb-autocomplete-item {
+    padding: 8px 10px;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1.25;
+    color: #1f2937;
+    border-bottom: 1px solid #eef2f7;
+    background: #fff;
+    word-break: break-word;
+}
+.qb-autocomplete-item:last-child {
+    border-bottom: 0;
+}
+.qb-autocomplete-item:hover,
+.qb-autocomplete-item.active {
+    background: #e0f2fe;
+    color: #0c4a6e;
+}
+.qb-autocomplete-empty {
+    padding: 8px 10px;
+    color: #64748b;
+    font-size: 13px;
+    background: #f8fafc;
+}
+.table-responsive { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #ddd; border-radius: 4px; margin-bottom: 8px; box-sizing: border-box; background: #fff; }
+
 /* --- SMARTPHONE RESPONSIVE OVERRIDES --- */
 @media (max-width: 768px) {
     body { margin: 8px; font-size: 14px; overflow-x: hidden; }
     .box { padding: 10px; box-sizing: border-box; max-width: 100%; }
-    body > div[style*="justify-content: space-between"] { flex-direction: column; align-items: flex-start !important; gap: 12px; }
+    .app-header-bar { flex-wrap: wrap; gap: 8px; }
+    .app-brand { flex: 1 1 auto; min-width: 0; }
+    .app-header-bar h1 { font-size: 18px; line-height: 1.2; }
+    .app-header-controls { gap: 8px; margin-left: auto; min-width: 0; }
+    .app-user-badge { font-size: 13px; padding: 5px 8px; max-width: calc(100vw - 88px); }
     .top-row { flex-direction: column; }
     .top-row .box { flex: 1 1 100%; }
     .grid { grid-template-columns: 1fr !important; }
@@ -3120,8 +3619,11 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
     .document-meta-preview span:nth-child(2) { text-align: center; }
     .document-meta-preview span:nth-child(3) { text-align: right; }
     .doc-preview-container { padding: 10px; }
+    .teacher-modal-overlay { padding: 10px; }
     .modal-content, .teacher-modal { width: 95%; padding: 15px; }
+    .teacher-modal.teacher-modal-wide { max-height: 92vh; }
     .teacher-modal-grid { grid-template-columns: 1fr; }
+    #modal_edit_options_grid { grid-template-columns: 1fr !important; }
     div[style*="flex-wrap:wrap"] > button:not(.bulk-action-btn):not(.sec-collapse-btn) { width: 100%; flex: 1 1 100%; }
 
     /* Keep Add Selected and Remove Selected buttons right-aligned on smartphones */
@@ -3155,60 +3657,11 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
         width: 100% !important;
     }
     .sec-meta-info {
-        white-space: normal;
-    }
-
-    /* Dynamic XLSX value suggestions for the Create & Add New Question form */
-    .qb-autocomplete-wrap {
-        position: relative;
-        width: 100%;
-    }
-    .qb-autocomplete-wrap > input {
-        width: 100% !important;
-        box-sizing: border-box;
-    }
-    .qb-autocomplete-list {
-        position: absolute;
-        left: 0;
-        right: 0;
-        top: calc(100% + 2px);
-        z-index: 10050;
-        display: none;
-        max-height: 220px;
-        overflow-y: auto;
-        background: #fff;
-        border: 1px solid #94a3b8;
-        border-radius: 4px;
-        box-shadow: 0 5px 14px rgba(0,0,0,.16);
-        box-sizing: border-box;
-    }
-    .qb-autocomplete-item {
-        padding: 8px 10px;
-        cursor: pointer;
-        font-size: 14px;
-        line-height: 1.25;
-        color: #1f2937;
-        border-bottom: 1px solid #eef2f7;
-        background: #fff;
-        word-break: break-word;
-    }
-    .qb-autocomplete-item:last-child {
-        border-bottom: 0;
-    }
-    .qb-autocomplete-item:hover,
-    .qb-autocomplete-item.active {
-        background: #e0f2fe;
-        color: #0c4a6e;
-    }
-    .qb-autocomplete-empty {
-        padding: 8px 10px;
-        color: #64748b;
-        font-size: 13px;
-        background: #f8fafc;
+        white-space: nowrap;
+        flex-shrink: 0;
     }
 
     /* Keep Selected & Available Questions tables and edit fields inside mobile screen */
-    .table-responsive { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #ddd; border-radius: 4px; margin-bottom: 8px; box-sizing: border-box; background: #fff; }
     #selected-questions-table,
     #available-questions-table {
         table-layout: fixed !important;
@@ -3249,84 +3702,469 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
     const existingFiles = <?php echo $existingFileNamesJson ?? '{}' ?>;
     const existingBanks = <?php echo $existingBanksJson ?? '[]' ?>;
     const isCreatingNewBank = <?php echo $isCreatingNewBank ? 'true' : 'false' ?>;
+    const activeBankName = <?php echo json_encode((string) $selectedBank) ?>;
+    const canEditBasketQuestions = <?php echo canEditBasketQuestions() ? 'true' : 'false' ?>;
     const currentDate = "<?php echo date('Y-m-d') ?>";
     const newQuestionAutocompleteRows = <?php echo json_encode($newQuestionAutocompleteRows, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
 
-    function openChangePassword() {
-        const panel = document.getElementById('change-password');
-        if (!panel) return;
-        panel.open = true;
-        setTimeout(function() {
-            panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 0);
+    function flashHighlightRow(row) {
+        if (!row) return;
+        if (row._highlightTimer) {
+            clearTimeout(row._highlightTimer);
+        }
+        row.classList.remove('highlight-row');
+        void row.offsetWidth;
+        row.classList.add('highlight-row');
+        row._highlightTimer = setTimeout(() => {
+            row.classList.remove('highlight-row');
+        }, 2550);
     }
 
+    function highlightAndScrollToBankRow(bankId) {
+        const row = document.getElementById('bank-row-' + bankId);
+        if (!row) return false;
+        flashHighlightRow(row);
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return true;
+    }
+
+    function jumpToBasketFromBlueprint(buttonEl) {
+        if (!buttonEl) return;
+        let rowIds = [];
+        let sectionHashes = [];
+        try {
+            rowIds = JSON.parse(buttonEl.dataset.ids || '[]');
+            sectionHashes = JSON.parse(buttonEl.dataset.hashes || '[]');
+        } catch (e) {
+            return;
+        }
+        if (!Array.isArray(rowIds) || rowIds.length === 0) return;
+
+        if (Array.isArray(sectionHashes) && typeof setBasketSectionState === 'function') {
+            sectionHashes.forEach(hash => setBasketSectionState(hash, true, true));
+        }
+
+        let focusIndex = 0;
+        if (rowIds.length > 1) {
+            const prevIdx = parseInt(buttonEl.dataset.bpCycleIdx ?? '-1', 10);
+            focusIndex = (prevIdx + 1) % rowIds.length;
+            buttonEl.dataset.bpCycleIdx = String(focusIndex);
+        }
+
+        rowIds.forEach(id => {
+            flashHighlightRow(document.getElementById('basket-row-' + id));
+        });
+
+        const focusRow = document.getElementById('basket-row-' + rowIds[focusIndex])
+            || document.getElementById('basket-row-' + rowIds[0]);
+        if (focusRow) {
+            focusRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }
+
+    function jumpToBankQuestion(bankId) {
+        if (highlightAndScrollToBankRow(bankId)) {
+            return;
+        }
+
+        const url = new URL(window.location.href);
+        if (activeBankName !== '') {
+            url.searchParams.set('bank', activeBankName);
+        }
+        url.searchParams.set('keep_basket', '1');
+        url.searchParams.set('locate_q', String(bankId));
+
+        const table = document.getElementById('available-questions-table');
+        if (table) table.style.opacity = '0.5';
+
+        fetch(url.toString())
+            .then(r => {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.text();
+            })
+            .then(html => {
+                const parser = new DOMParser();
+                const doc = parser.parseFromString(html, 'text/html');
+
+                const newSection = doc.getElementById('available-questions-section');
+                const curSection = document.getElementById('available-questions-section');
+                const newStat = doc.getElementById('available-questions-stat');
+                const curStat = document.getElementById('available-questions-stat');
+                const newTable = doc.getElementById('available-questions-table');
+                const curTable = document.getElementById('available-questions-table');
+                const newPagination = doc.getElementById('available-questions-pagination');
+                const curPagination = document.getElementById('available-questions-pagination');
+
+                if (!newTable || !curTable) {
+                    window.location.href = url.toString();
+                    return;
+                }
+
+                if (newSection && curSection) curSection.innerHTML = newSection.innerHTML;
+                if (newStat && curStat) curStat.innerHTML = newStat.innerHTML;
+                curTable.innerHTML = newTable.innerHTML;
+                if (newPagination && curPagination) curPagination.innerHTML = newPagination.innerHTML;
+
+                const filtersCleared = newTable.dataset.filtersCleared === '1';
+                const resolvedPage = newTable.dataset.resolvedPage || '1';
+
+                if (filtersCleared) {
+                    const filterForm = document.getElementById('filter-form');
+                    const newFilterForm = doc.getElementById('filter-form');
+                    if (filterForm) {
+                        const searchEl = filterForm.querySelector('[name="search"]');
+                        if (searchEl) searchEl.value = '';
+                        ['category', 'marks', 'chapter', 'difficulty'].forEach(field => {
+                            const sel = filterForm.querySelector('[name="' + field + '"]');
+                            const newSel = newFilterForm ? newFilterForm.querySelector('[name="' + field + '"]') : null;
+                            if (sel) {
+                                if (newSel) sel.innerHTML = newSel.innerHTML;
+                                sel.value = 'All';
+                            }
+                        });
+                    }
+                    const newToast = doc.getElementById('flashToast');
+                    if (newToast) {
+                        const oldToast = document.getElementById('flashToast');
+                        if (oldToast && oldToast.parentNode) oldToast.parentNode.removeChild(oldToast);
+                        document.body.appendChild(newToast);
+                        setTimeout(dismissFlashToast, 3500);
+                    }
+                    url.searchParams.set('category', 'All');
+                    url.searchParams.set('marks', 'All');
+                    url.searchParams.set('chapter', 'All');
+                    url.searchParams.set('difficulty', 'All');
+                    url.searchParams.set('search', '');
+                }
+
+                url.searchParams.set('page', resolvedPage);
+                url.searchParams.delete('locate_q');
+                window.history.replaceState({}, '', url.toString());
+
+                if (typeof initCkEditors === 'function') {
+                    initCkEditors();
+                }
+                curTable.style.opacity = '1';
+                requestAnimationFrame(() => {
+                    highlightAndScrollToBankRow(bankId);
+                });
+            })
+            .catch(() => {
+                window.location.href = url.toString();
+            });
+    }
+
+    function openSelectBankModal() {
+        const modal = document.getElementById('selectBankModal');
+        if (!modal) return;
+        modal.classList.add('open');
+        const sel = document.getElementById('bank-select');
+        if (sel) setTimeout(() => sel.focus(), 50);
+    }
+
+    function closeSelectBankModal() {
+        const modal = document.getElementById('selectBankModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+    }
+
+    function openLoadPaperModal() {
+        const modal = document.getElementById('loadPaperModal');
+        if (!modal) return;
+        modal.classList.add('open');
+        const sel = document.getElementById('saved-paper-select');
+        if (sel) setTimeout(() => sel.focus(), 50);
+    }
+
+    function closeLoadPaperModal() {
+        const modal = document.getElementById('loadPaperModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+    }
+
+    function openChangePassword() {
+        const modal = document.getElementById('changePasswordModal');
+        if (!modal) return;
+        modal.classList.add('open');
+        const currentInput = modal.querySelector('input[name="current_password"]');
+        if (currentInput) setTimeout(() => currentInput.focus(), 50);
+    }
+
+    function closeChangePassword() {
+        const modal = document.getElementById('changePasswordModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+        const form = document.getElementById('changePasswordForm');
+        if (form) form.reset();
+    }
+
+    function openAdminModal() {
+        const modal = document.getElementById('adminTeachersModal');
+        if (!modal) return;
+        modal.classList.add('open');
+    }
+
+    function closeAdminModal() {
+        const modal = document.getElementById('adminTeachersModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+        if (window.location.hash === '#admin-teachers') {
+            window.history.replaceState({}, '', window.location.pathname + window.location.search);
+        }
+    }
+
+    function openCreateQuestionModal() {
+        const modal = document.getElementById('createQuestionModal');
+        if (!modal) return;
+        modal.classList.add('open');
+        if (typeof initCkEditors === 'function') {
+            initCkEditors();
+        }
+        const firstInput = document.getElementById('new_qno_input');
+        if (firstInput) setTimeout(() => firstInput.focus(), 50);
+    }
+
+    function closeCreateQuestionModal() {
+        const modal = document.getElementById('createQuestionModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+    }
+
+    function openFilterModal() {
+        const modal = document.getElementById('filterModal');
+        if (!modal) return;
+        modal.classList.add('open');
+        const searchEl = document.getElementById('search-input');
+        if (searchEl) setTimeout(() => searchEl.focus(), 50);
+    }
+
+    function closeFilterModal() {
+        const modal = document.getElementById('filterModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+    }
+
+    function toggleAppMenu(event) {
+        if (event) event.stopPropagation();
+        const dd = document.getElementById('appMenuDropdown');
+        const btn = document.getElementById('appMenuBtn');
+        if (!dd || !btn) return;
+        const willOpen = !dd.classList.contains('open');
+        dd.classList.toggle('open', willOpen);
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    }
+
+    function closeAppMenu() {
+        const dd = document.getElementById('appMenuDropdown');
+        const btn = document.getElementById('appMenuBtn');
+        if (dd) dd.classList.remove('open');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+    function openImportBankModal() {
+        const modal = document.getElementById('importCreateBankModal');
+        if (!modal) return;
+        modal.classList.add('open');
+    }
+
+    function closeImportBankModal() {
+        const modal = document.getElementById('importCreateBankModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+    }
+
+    function openSelectUserModal() {
+        const modal = document.getElementById('selectUserModal');
+        if (!modal) return;
+        modal.classList.add('open');
+        const sel = document.getElementById('select-user-dropdown');
+        if (sel) setTimeout(() => sel.focus(), 50);
+    }
+
+    function closeSelectUserModal() {
+        const modal = document.getElementById('selectUserModal');
+        if (!modal) return;
+        modal.classList.remove('open');
+    }
+
+    function dismissFlashToast() {
+        const toast = document.getElementById('flashToast');
+        if (!toast || toast.dataset.dismissing === '1') return;
+        toast.dataset.dismissing = '1';
+        toast.classList.add('hiding');
+        setTimeout(() => { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 360);
+    }
+
+    document.addEventListener('click', function(e) {
+        const wrap = document.getElementById('appMenuWrap');
+        if (wrap && !wrap.contains(e.target)) {
+            closeAppMenu();
+        }
+    });
+
     window.addEventListener('DOMContentLoaded', function() {
-        if (window.location.hash === '#change-password') {
+        const toast = document.getElementById('flashToast');
+        if (toast) {
+            const delay = toast.classList.contains('error') ? 6000 : 3500;
+            let timer = setTimeout(dismissFlashToast, delay);
+            toast.addEventListener('mouseenter', function() { clearTimeout(timer); });
+            toast.addEventListener('mouseleave', function() { timer = setTimeout(dismissFlashToast, 1800); });
+        }
+        if (window.location.hash === '#select-bank') {
+            openSelectBankModal();
+        } else if (window.location.hash === '#load-paper') {
+            openLoadPaperModal();
+        } else if (window.location.hash === '#change-password') {
             openChangePassword();
+        } else if (window.location.hash === '#admin-teachers') {
+            openAdminModal();
+        } else if (window.location.hash === '#create-question') {
+            openCreateQuestionModal();
+        } else if (window.location.hash === '#filter-questions') {
+            openFilterModal();
+        } else if (window.location.hash === '#import-create-bank') {
+            openImportBankModal();
+        } else if (window.location.hash === '#select-user') {
+            openSelectUserModal();
         }
     });
 </script>
 </head>
 <body>
 
-<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-    <h1 style="margin-bottom: 0;">Question Paper Generator</h1>
-    <div style="display:flex; gap:8px; align-items:center;">
-        <a href="#change-password" onclick="openChangePassword(); return false;" style="background: #1976d2; color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 4px; font-weight: bold; font-size: 14px;">Change Password</a>
-        <a href="?logout=1" style="background: #c62828; color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 4px; font-weight: bold; font-size: 14px;">Logout</a>
+<div class="app-header-bar">
+    <div class="app-brand">
+        <span class="app-logo" aria-hidden="true">
+            <svg width="38" height="38" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="6" y="4" width="28" height="32" rx="4" stroke="rgba(255,255,255,0.38)" stroke-width="1.5"/>
+                <path d="M25 4V11H32" stroke="rgba(255,255,255,0.38)" stroke-width="1.5" stroke-linejoin="round"/>
+                <text x="20" y="25" text-anchor="middle" font-family="system-ui, -apple-system, Arial, sans-serif" font-size="13" font-weight="800" fill="#ffffff" letter-spacing="0.5">QPG</text>
+            </svg>
+        </span>
+        <h1 style="margin-bottom: 0;">Question Paper Generator</h1>
+    </div>
+    <div class="app-header-controls">
+        <span class="app-user-badge">
+            <?php echo h($activeOwnerId !== (int) $loggedInUser['id'] ? $loggedInUser['display_name'] . ' / ' . $activeOwner['display_name'] : $loggedInUser['display_name']) ?>
+        </span>
+        <div id="appMenuWrap" class="app-menu-wrap">
+        <button type="button" id="appMenuBtn" class="app-menu-btn" onclick="toggleAppMenu(event)" aria-haspopup="true" aria-expanded="false" aria-label="Menu" title="Menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+                <line x1="4" y1="6" x2="20" y2="6"></line>
+                <line x1="4" y1="12" x2="20" y2="12"></line>
+                <line x1="4" y1="18" x2="20" y2="18"></line>
+            </svg>
+        </button>
+        <div id="appMenuDropdown" class="app-menu-dropdown" role="menu">
+            <a href="#select-bank" class="app-menu-item" role="menuitem" onclick="closeAppMenu(); openSelectBankModal(); return false;">📚 Select Question Bank</a>
+            <a href="#load-paper" class="app-menu-item" role="menuitem" onclick="closeAppMenu(); openLoadPaperModal(); return false;">📂 Load/Manage Papers</a>
+            <a href="#import-create-bank" class="app-menu-item" role="menuitem" onclick="closeAppMenu(); openImportBankModal(); return false;">➕ <?php echo isAdmin() ? 'Add/Create Question Bank' : 'Create Question Bank' ?></a>
+            <div class="app-menu-divider"></div>
+            <?php if (isAdmin()): ?>
+                <a href="#select-user" class="app-menu-item" role="menuitem" onclick="closeAppMenu(); openSelectUserModal(); return false;">👤 Select User</a>
+                <a href="#admin-teachers" class="app-menu-item" role="menuitem" onclick="closeAppMenu(); openAdminModal(); return false;">🛠️ Manage Users</a>
+            <?php endif; ?>
+            <a href="#change-password" class="app-menu-item" role="menuitem" onclick="closeAppMenu(); openChangePassword(); return false;">🔑 Change Password</a>
+            <div class="app-menu-divider"></div>
+            <a href="?logout=1" class="app-menu-item danger-item" role="menuitem">🚪 Logout</a>
+        </div>
+        </div>
     </div>
 </div>
 
-<?php if ($message !== ''): ?>
-<div class="notice <?php echo h($messageType) ?>"><?php echo h($message) ?></div>
+<?php if ($message !== '' && $flashTarget !== 'admin_teachers'): ?>
+<div id="flashToast" class="notice <?php echo h($messageType) ?> flash-toast" role="status" aria-live="polite">
+    <span><?php echo h($message) ?></span>
+    <button type="button" class="flash-toast-close" onclick="dismissFlashToast();" aria-label="Dismiss">&times;</button>
+</div>
 <?php endif; ?>
 
-<div class="box theme-userinfo" style="margin-bottom:15px; display:flex; justify-content:space-between; align-items:center; gap:15px; flex-wrap:wrap;">
-    <div><b>Logged in:</b> <?php echo h($loggedInUser['display_name']) ?> &nbsp; | &nbsp; <b>Role:</b> <?php echo h(ucfirst($loggedInUser['role'])) ?> &nbsp; | &nbsp; <b>Subject:</b> <?php echo h($activeOwner['subject']) ?></div>
-    <?php if (isAdmin()): ?>
-        <form method="get" style="margin:0; display:flex; align-items:center; gap:8px;">
-            <label><b>Work with teacher:</b></label>
-            <select name="owner" onchange="this.form.submit()">
+<?php if (isAdmin()): ?>
+<div id="selectUserModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="selectUserTitle" onclick="closeSelectUserModal();">
+    <div class="teacher-modal" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="selectUserTitle">Select User</h3>
+            <button type="button" class="teacher-modal-close" onclick="closeSelectUserModal();" aria-label="Close">&times;</button>
+        </div>
+        <p class="small" style="margin-top:0;">Currently active: <b><?php echo h($activeOwner['display_name']) ?></b> — <?php echo h($activeOwner['subject']) ?></p>
+        <form method="get" style="margin:0;">
+            <select name="owner" id="select-user-dropdown" onchange="if(typeof showLoadingOverlay === 'function') showLoadingOverlay('Switching User Workspace...'); this.form.submit();" style="width:100%;">
                 <option value="<?php echo (int) $loggedInUser['id'] ?>" <?php echo $activeOwnerId === (int) $loggedInUser['id'] ? 'selected' : '' ?>>Administrator / Own</option>
                 <?php foreach (teacherUsers() as $teacher): ?>
                     <option value="<?php echo (int) $teacher['id'] ?>" <?php echo $activeOwnerId === (int) $teacher['id'] ? 'selected' : '' ?>><?php echo h($teacher['display_name'] . ' — ' . $teacher['subject']) ?></option>
                 <?php endforeach; ?>
             </select>
         </form>
-    <?php endif; ?>
+        <div class="teacher-modal-actions">
+            <button type="button" class="secondary" onclick="closeSelectUserModal();">Close</button>
+        </div>
+    </div>
 </div>
+<?php endif; ?>
 
-<details id="change-password" class="box theme-password" style="margin-bottom:15px;">
-    <summary style="cursor:pointer; font-weight:bold;">Change My Password</summary>
-    <form method="post" style="margin-top:12px; max-width:520px;">
-        <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
-        <input type="hidden" name="change_password" value="1">
-        <div style="display:grid; grid-template-columns:1fr; gap:8px;">
-            <label>
-                <b>Current password</b>
-                <input type="password" name="current_password" required autocomplete="current-password" style="width:100%; box-sizing:border-box;">
-            </label>
-            <label>
-                <b>New password</b>
-                <input type="password" name="new_password" minlength="6" required autocomplete="new-password" style="width:100%; box-sizing:border-box;">
-            </label>
-            <label>
-                <b>Confirm new password</b>
-                <input type="password" name="confirm_password" minlength="6" required autocomplete="new-password" style="width:100%; box-sizing:border-box;">
-            </label>
-            <div class="small">Use at least 6 characters. Your password is stored securely as a hash and cannot be viewed by the administrator.</div>
-            <div>
+<div id="changePasswordModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="changePasswordTitle" onclick="closeChangePassword();">
+    <div class="teacher-modal" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="changePasswordTitle">Change Password</h3>
+            <button type="button" class="teacher-modal-close" onclick="closeChangePassword();" aria-label="Close">&times;</button>
+        </div>
+        <form method="post" id="changePasswordForm">
+            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+            <input type="hidden" name="change_password" value="1">
+            <div style="display:grid; grid-template-columns:1fr; gap:10px;">
+                <div>
+                    <label for="cp_current_password" style="display:block; font-weight:bold; margin-bottom:4px;">Current password</label>
+                    <input type="password" name="current_password" id="cp_current_password" required autocomplete="current-password" style="width:100%; box-sizing:border-box;">
+                </div>
+                <div>
+                    <label for="cp_new_password" style="display:block; font-weight:bold; margin-bottom:4px;">New password</label>
+                    <input type="password" name="new_password" id="cp_new_password" minlength="6" required autocomplete="new-password" style="width:100%; box-sizing:border-box;">
+                </div>
+                <div>
+                    <label for="cp_confirm_password" style="display:block; font-weight:bold; margin-bottom:4px;">Confirm new password</label>
+                    <input type="password" name="confirm_password" id="cp_confirm_password" minlength="6" required autocomplete="new-password" style="width:100%; box-sizing:border-box;">
+                </div>
+                <div class="small">Use at least 6 characters. Your password is stored securely as a hash and cannot be viewed by the administrator.</div>
+            </div>
+            <div class="teacher-modal-actions">
+                <button type="button" class="secondary" onclick="closeChangePassword();">Cancel</button>
                 <button class="primary" type="submit">Change Password</button>
             </div>
-        </div>
-    </form>
-</details>
+        </form>
+    </div>
+</div>
 
 <?php if (isAdmin()): ?>
-<details class="box theme-admin" style="margin-bottom:15px;">
-    <summary style="cursor:pointer; font-weight:bold;">Administrator — Manage Subject Teachers</summary>
-    <div style="margin-top:12px;">
+<div id="adminTeachersModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="adminTeachersTitle" onclick="closeAdminModal();">
+    <div class="teacher-modal teacher-modal-wide" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="adminTeachersTitle">Manage Users</h3>
+            <button type="button" class="teacher-modal-close" onclick="closeAdminModal();" aria-label="Close">&times;</button>
+        </div>
+        <?php if ($message !== '' && $flashTarget === 'admin_teachers'): ?>
+            <div class="notice <?php echo h($messageType) ?>" style="margin-bottom:12px;"><?php echo h($message) ?></div>
+        <?php endif; ?>
+        <?php $basketEditSettingEnabled = ! empty(loadAppSettings()['allow_basket_question_edit']); ?>
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; margin-bottom:15px;">
+            <div>
+                <div style="font-weight:bold; color:#1e293b;">Basket Question Editing (Non-Admin Users)</div>
+                <div class="small" style="margin-top:2px;">
+                    Status:
+                    <?php if ($basketEditSettingEnabled): ?>
+                        <span style="color:#2e7d32; font-weight:bold;">Enabled</span> — Teachers can edit questions inside Section 2 (Basket).
+                    <?php else: ?>
+                        <span style="color:#c62828; font-weight:bold;">Disabled</span> — Only Administrator can edit questions in Section 2 (Section Heading &amp; Order remain editable).
+                    <?php endif; ?>
+                </div>
+            </div>
+            <form method="post" style="margin:0;">
+                <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+                <input type="hidden" name="admin_user_action" value="toggle_basket_question_edit">
+                <button type="submit" class="<?php echo $basketEditSettingEnabled ? 'edit' : 'success' ?>">
+                    <?php echo $basketEditSettingEnabled ? 'Disable for Teachers' : 'Enable for Teachers' ?>
+                </button>
+            </form>
+        </div>
         <form method="post" class="grid" style="margin-bottom:15px;">
             <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
             <input type="hidden" name="admin_user_action" value="create_teacher">
@@ -3356,19 +4194,28 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
                             <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
                             <input type="hidden" name="admin_user_action" value="toggle_teacher">
                             <input type="hidden" name="teacher_id" value="<?php echo (int) $teacher['id'] ?>">
-                            <button type="submit" class="<?php echo $teacher['active'] ? 'danger' : 'success' ?>"><?php echo $teacher['active'] ? 'Disable' : 'Enable' ?></button>
+                            <button type="submit" class="<?php echo $teacher['active'] ? 'edit' : 'success' ?>"><?php echo $teacher['active'] ? 'Disable' : 'Enable' ?></button>
+                        </form>
+                        <form method="post" style="display:inline-block; margin-left:5px;" onsubmit="if (!confirm('Are you sure you want to delete user ' + <?php echo h(json_encode(($teacher['display_name'] ?? '') . ' (' . ($teacher['username'] ?? '') . ')')) ?> + '?\n\nThis removes the user account while preserving their question banks and saved papers.')) { return false; } const btn = this.querySelector('button[type=submit]'); if (btn) btn.disabled = true; return true;">
+                            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+                            <input type="hidden" name="admin_user_action" value="delete_teacher">
+                            <input type="hidden" name="teacher_id" value="<?php echo (int) $teacher['id'] ?>">
+                            <button type="submit" class="danger">🗑 Delete</button>
                         </form>
                     </td>
                 </tr>
                 <?php endforeach; ?>
             </table>
         </div>
+        <div class="teacher-modal-actions">
+            <button type="button" class="secondary" onclick="closeAdminModal();">Close</button>
+        </div>
     </div>
-</details>
+</div>
 <?php endif; ?>
 
 <?php if (isAdmin()): ?>
-<div id="teacherEditModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="teacherEditTitle">
+<div id="teacherEditModal" class="teacher-modal-overlay teacher-modal-top" role="dialog" aria-modal="true" aria-labelledby="teacherEditTitle">
     <div class="teacher-modal" onclick="event.stopPropagation();">
         <div class="teacher-modal-header">
             <h3 id="teacherEditTitle">Edit Teacher</h3>
@@ -3405,48 +4252,14 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 </div>
 <?php endif; ?>
 
-<div class="top-row">
-    <div class="box theme-import">
-        <h2>1. Import Question Bank</h2>
-        <p>Importing for: <b><?php echo h($activeOwner['display_name']) ?></b> — <?php echo h($activeOwner['subject']) ?></p>
-        <p>Required: <b>QNo, Chapter, Category, Question, Marks</b></p>
-        <form method="post" enctype="multipart/form-data" id="import-bank-form" style="margin-bottom: 8px;">
-            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
-            <input type="hidden" name="import_bank" value="1">
-            <?php if (isAdmin()): ?><input type="hidden" name="owner" value="<?php echo (int) $activeOwnerId ?>"><?php endif; ?>
-            <input type="file" name="question_bank" id="question_bank_file" accept=".xlsx" required style="display:none;" onchange="handleImportFileSelection(this)">
-            <button type="button" class="primary" id="import-bank-btn" onclick="document.getElementById('question_bank_file').click()" style="width:100%; padding:8px 12px;">📂 Import XLSX</button>
-        </form>
-        <form method="post" id="create-new-qb-form" style="margin: 0;">
-            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
-            <input type="hidden" name="start_create_bank" value="1">
-            <?php if (isAdmin()): ?><input type="hidden" name="owner" value="<?php echo (int) $activeOwnerId ?>"><?php endif; ?>
-            <button type="submit" class="success" id="create-new-qb-btn" onclick="return handleCreateNewBankClick(event);" style="width:100%; padding:8px 12px;">➕ Create New Question Bank</button>
-        </form>
-    </div>
-
-    <div class="box theme-saved">
-        <h2>2. Load / Manage Saved Papers</h2>
-        <p>Restore or delete previously generated QP files.</p>
-        <form method="post" id="load-paper-form">
-            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
-            <select name="saved_paper_path" id="saved-paper-select" style="width: 100%; margin-bottom: 8px;">
-                <option value="">-- Select a saved paper --</option>
-                <?php foreach ($savedPapersList as $sp): ?>
-                    <option value="<?php echo h($sp['path']) ?>" <?php echo((string) ($_SESSION['loaded_paper_path'] ?? '') === (string) $sp['path']) ? 'selected' : '' ?>><?php echo h($sp['label']) ?></option>
-                <?php endforeach; ?>
-            </select>
-            <div style="display: flex; gap: 8px;">
-                <button type="submit" class="edit" name="load_paper" value="1" style="flex: 1;" onclick="return handleLoadPaperClick(event, this.form);">📂 Load</button>
-                <button type="submit" class="danger" name="delete_paper" value="1" style="flex: 0 0 auto;" onclick="if(!this.form.saved_paper_path.value){ alert('Please select a paper first.'); return false; } return confirm('Are you sure you want to permanently delete this saved paper?');">🗑 Delete</button>
-            </div>
-        </form>
-    </div>
-
-    <div class="box theme-select">
-        <h2>3. Select Question Bank</h2>
+<div id="selectBankModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="selectBankTitle" onclick="closeSelectBankModal();">
+    <div class="teacher-modal" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="selectBankTitle">Select Question Bank</h3>
+            <button type="button" class="teacher-modal-close" onclick="closeSelectBankModal();" aria-label="Close">&times;</button>
+        </div>
         <form method="get" id="select-bank-form">
-            <select name="bank" id="bank-select" data-current="<?php echo h($selectedBank) ?>" onchange="handleBankChange(this)" style="width: 100%; margin-bottom: 8px;">
+            <select name="bank" id="bank-select" data-current="<?php echo h($selectedBank) ?>" onchange="handleBankChange(this)" style="width: 100%; margin-bottom: 10px;">
                 <option value="">-- None --</option>
             <?php foreach ($questionBanks as $bank): ?>
                 <option value="<?php echo h($bank) ?>" <?php echo $bank === $selectedBank ? 'selected' : '' ?>><?php echo h($bank) ?></option>
@@ -3457,27 +4270,263 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
             Selected: <b><?php echo $isCreatingNewBank ? '<span style="color:#0e7490;">New Question Bank (Unsaved XLSX)</span>' : h($selectedBank ?: 'None') ?></b><br>
             Total questions: <b><?php echo count($questions) ?></b>
         </div>
-        <?php if ($selectedBank !== '' && ! $isCreatingNewBank): ?>
-            <form method="post" id="delete-bank-form" style="margin-top:8px;">
+        <?php if (isAdmin() && $selectedBank !== '' && ! $isCreatingNewBank): ?>
+            <form method="post" id="delete-bank-form" style="margin-top:10px;">
                 <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
                 <input type="hidden" name="delete_bank" value="1">
                 <input type="hidden" name="delete_bank_name" value="<?php echo h($selectedBank) ?>">
                 <button type="submit" class="danger" style="width:100%;" onclick="return confirmDeleteQuestionBank();">🗑 Delete Question Bank</button>
             </form>
         <?php endif; ?>
+        <div class="teacher-modal-actions">
+            <button type="button" class="secondary" onclick="closeSelectBankModal();">Close</button>
+        </div>
     </div>
 </div>
 
-<?php if ($questions || $selectedBank !== '' || $isCreatingNewBank): ?>
-<div id="available-questions-section" tabindex="-1" style="display: flex; align-items: center; justify-content: space-between; outline: none;">
-    <h2>Available Questions</h2>
+<div id="loadPaperModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="loadPaperTitle" onclick="closeLoadPaperModal();">
+    <div class="teacher-modal" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="loadPaperTitle">Load/Manage Papers</h3>
+            <button type="button" class="teacher-modal-close" onclick="closeLoadPaperModal();" aria-label="Close">&times;</button>
+        </div>
+        <p class="small" style="margin-top:0;">Restore or delete previously generated QP files.</p>
+        <form method="post" id="load-paper-form">
+            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+            <select name="saved_paper_path" id="saved-paper-select" data-current="<?php echo h((string) ($_SESSION['loaded_paper_path'] ?? '')) ?>" onchange="handleSavedPaperChange(this)" style="width: 100%; margin-bottom: 12px;">
+                <option value="">-- Select a saved paper --</option>
+                <?php foreach ($savedPapersList as $sp): ?>
+                    <option value="<?php echo h($sp['path']) ?>" <?php echo((string) ($_SESSION['loaded_paper_path'] ?? '') === (string) $sp['path']) ? 'selected' : '' ?>><?php echo h($sp['label']) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                <button type="submit" class="danger" name="delete_paper" value="1" onclick="if(!this.form.saved_paper_path.value){ alert('Please select a paper first.'); return false; } return confirm('Are you sure you want to permanently delete this saved paper?');">🗑 Delete</button>
+                <button type="button" class="secondary" onclick="closeLoadPaperModal();">Close</button>
+            </div>
+        </form>
+    </div>
 </div>
 
-<details id="create-question-details" class="box theme-create" style="margin-bottom: 15px; padding: 12px;" <?php echo($isCreatingNewBank || $keepCreateQuestionOpen) ? 'open' : '' ?>>
-    <summary style="cursor: pointer; font-weight: bold; color: #5f5700; font-size: 16px; outline: none;">
-        + Create &amp; Add New Question <?php if ($isCreatingNewBank): ?><span class="badge" style="background:#0e7490; color:#fff; margin-left:8px;">New Question Bank Mode — Template Headers Ready</span><?php endif; ?>
-    </summary>
-    <div style="margin-top: 15px; border-top: 1px solid #a5f3fc; padding-top: 15px;">
+<?php if (! empty($basket)): ?>
+    <?php
+        $blueprint          = [];
+        $uniqueTypes        = [];
+        $grandTotalMarks    = 0;
+        $grandTotalQs       = 0;
+        $categoryTotalMarks = [];
+        $sectionQuestionIds = [];
+
+        foreach ($basket as $id => $q) {
+            $chap = trim($q['Chapter']);
+            if ($chap === '') {
+                $chap = 'Uncategorized';
+            }
+
+            $secKey = getSectionKey($q);
+            $mks    = (int) $q['Marks'];
+
+            if (! in_array($secKey, $uniqueTypes)) {
+                $uniqueTypes[]               = $secKey;
+                $categoryTotalMarks[$secKey] = 0;
+                $sectionQuestionIds[$secKey] = [];
+            }
+
+            if (! isset($blueprint[$chap])) {
+                $blueprint[$chap] = ['total_marks' => 0, 'total_qs' => 0, 'types' => [], 'ids_by_type' => []];
+            }
+            if (! isset($blueprint[$chap]['types'][$secKey])) {
+                $blueprint[$chap]['types'][$secKey]       = 0;
+                $blueprint[$chap]['ids_by_type'][$secKey] = [];
+            }
+
+            $blueprint[$chap]['types'][$secKey]++;
+            $blueprint[$chap]['ids_by_type'][$secKey][] = (string) $id;
+            $blueprint[$chap]['total_marks']           += $mks;
+            $blueprint[$chap]['total_qs']++;
+
+            $sectionQuestionIds[$secKey][] = (string) $id;
+            $categoryTotalMarks[$secKey]  += $mks;
+            $grandTotalMarks              += $mks;
+            $grandTotalQs++;
+        }
+
+        usort($uniqueTypes, function ($a, $b) {
+            $wA = getSectionOrder($a);
+            $wB = getSectionOrder($b);
+            if ($wA === $wB) {
+                return strnatcmp($a, $b);
+            }
+
+            return $wA <=> $wB;
+        });
+
+        $blueprintSectionRomans = [];
+        $allSectionHashes       = [];
+        $allBasketRowIds        = [];
+        foreach ($uniqueTypes as $sectionIndex => $sectionType) {
+            $blueprintSectionRomans[$sectionType] = sectionOrderRoman($sectionIndex);
+            $allSectionHashes[]                   = md5($sectionType);
+            foreach ($sectionQuestionIds[$sectionType] ?? [] as $sid) {
+                $allBasketRowIds[] = $sid;
+            }
+        }
+
+        ksort($blueprint);
+    ?>
+    <div id="basket-blueprint-container" class="blueprint-card">
+        <div class="blueprint-header">
+            <h3 class="blueprint-title">
+                <a href="#basket-section" class="blueprint-title-link" onclick="const el = document.getElementById('basket-section'); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return false; }" title="Go to 2. Selected Questions in Basket">
+                    📊 Basket Summary (Blueprint)
+                    <span class="blueprint-jump-hint">↓ Section 2</span>
+                </a>
+            </h3>
+            <div class="blueprint-kpis">
+                <span class="blueprint-kpi">Chapters: <strong><?php echo count($blueprint) ?></strong></span>
+                <span class="blueprint-kpi">Sections: <strong><?php echo count($uniqueTypes) ?></strong></span>
+                <span class="blueprint-kpi">Questions: <strong><?php echo $grandTotalQs ?></strong></span>
+                <span class="blueprint-kpi kpi-accent">Weightage: <strong><?php echo $grandTotalMarks ?> Marks</strong></span>
+            </div>
+        </div>
+        <div class="blueprint-table-wrap">
+            <table class="blueprint-table">
+                <thead>
+                <tr>
+                    <th style="text-align:left;">Chapter</th>
+                    <?php foreach ($uniqueTypes as $type):
+                            $tHash = md5($type);
+                    ?>
+                        <th id="blueprint_th_<?php echo $tHash ?>" style="text-align:center;" title="<?php echo h(getSectionHeading($type)) ?>"><?php echo h($blueprintSectionRomans[$type] ?? '') ?></th>
+                    <?php endforeach; ?>
+                    <th class="bp-total-col" style="text-align:center;">Total Qs</th>
+                    <th class="bp-total-col" style="text-align:center;">Weightage</th>
+                </tr>
+                </thead>
+                <tbody>
+                <?php foreach ($blueprint as $chap => $data):
+                    $pct               = $grandTotalMarks > 0 ? round(($data['total_marks'] / $grandTotalMarks) * 100) : 0;
+                    $chapIds           = [];
+                    $chapSectionHashes = [];
+                    foreach ($uniqueTypes as $orderedType) {
+                        if (! empty($data['ids_by_type'][$orderedType])) {
+                            $chapSectionHashes[] = md5($orderedType);
+                            foreach ($data['ids_by_type'][$orderedType] as $cid) {
+                                $chapIds[] = $cid;
+                            }
+                        }
+                    }
+                ?>
+                <tr>
+                    <td><b><?php echo h($chap) ?></b></td>
+                    <?php foreach ($uniqueTypes as $type): ?>
+                        <td style="text-align:center;">
+                            <?php if (isset($data['types'][$type])):
+                                $cellIds = $data['ids_by_type'][$type] ?? [];
+                            ?>
+                                <button type="button"
+                                        class="bp-count-pill bp-count-link"
+                                        data-ids="<?php echo h(json_encode($cellIds)) ?>"
+                                        data-hashes="<?php echo h(json_encode([md5($type)])) ?>"
+                                        onclick="jumpToBasketFromBlueprint(this);"
+                                        title="Go to <?php echo (int) $data['types'][$type] === 1 ? 'this question' : 'these ' . (int) $data['types'][$type] . ' questions (click again to cycle)' ?> in Section 2"><?php echo (int) $data['types'][$type] ?></button>
+                            <?php else: ?>
+                                <span class="bp-zero">—</span>
+                            <?php endif; ?>
+                        </td>
+                    <?php endforeach; ?>
+                    <td style="text-align:center; background:#f7fcf6;">
+                        <button type="button"
+                                class="bp-inline-link"
+                                data-ids="<?php echo h(json_encode($chapIds)) ?>"
+                                data-hashes="<?php echo h(json_encode($chapSectionHashes)) ?>"
+                                onclick="jumpToBasketFromBlueprint(this);"
+                                title="Go to <?php echo h($chap) ?> questions in Section 2"><?php echo (int) $data['total_qs'] ?></button>
+                    </td>
+                    <td class="bp-weight-cell" style="text-align:center; background:#f7fcf6;">
+                        <div><b><?php echo $data['total_marks'] ?></b> <span style="font-size:12px; color:#4b6b4d;">(<?php echo $pct ?>%)</span></div>
+                        <div class="bp-weight-bar"><div class="bp-weight-fill" style="width:<?php echo min(100, max(0, $pct)) ?>%;"></div></div>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                </tbody>
+                <tfoot>
+                <tr>
+                    <td>GRAND TOTAL</td>
+                    <?php foreach ($uniqueTypes as $type):
+                            $colIds      = $sectionQuestionIds[$type] ?? [];
+                            $colTotalQs  = count($colIds);
+                            $colTotalMks = $categoryTotalMarks[$type] ?? 0;
+                    ?>
+                        <td style="text-align:center;">
+                            <button type="button"
+                                    class="bp-inline-link"
+                                    data-ids="<?php echo h(json_encode($colIds)) ?>"
+                                    data-hashes="<?php echo h(json_encode([md5($type)])) ?>"
+                                    onclick="jumpToBasketFromBlueprint(this);"
+                                    title="Go to Section <?php echo h($blueprintSectionRomans[$type] ?? '') ?> questions in Section 2"><?php echo $colTotalQs ?></button>
+                            <span style="font-weight:normal; color:#3b5c3e;">(<?php echo $colTotalMks ?>M)</span>
+                        </td>
+                    <?php endforeach; ?>
+                    <td class="bp-grand-accent" style="text-align:center;">
+                        <button type="button"
+                                class="bp-inline-link"
+                                data-ids="<?php echo h(json_encode($allBasketRowIds)) ?>"
+                                data-hashes="<?php echo h(json_encode($allSectionHashes)) ?>"
+                                onclick="jumpToBasketFromBlueprint(this);"
+                                title="Expand and jump to Basket questions"><?php echo $grandTotalQs ?></button>
+                    </td>
+                    <td class="bp-grand-accent" style="text-align:center;"><?php echo $grandTotalMarks ?></td>
+                </tr>
+                </tfoot>
+            </table>
+        </div>
+    </div>
+<?php endif; ?>
+
+<?php if ($questions || $selectedBank !== '' || $isCreatingNewBank): ?>
+<?php
+    $activeFilterParts = [];
+    if ($searchQuery !== '') {
+        $activeFilterParts[] = 'Search: "' . $searchQuery . '"';
+    }
+    if ($selectedCategory !== 'All') {
+        $activeFilterParts[] = 'Category: ' . $selectedCategory;
+    }
+    if ($selectedMarks !== 'All') {
+        $activeFilterParts[] = 'Marks: ' . $selectedMarks;
+    }
+    if ($selectedChapter !== 'All') {
+        $activeFilterParts[] = 'Chapter: ' . $selectedChapter;
+    }
+    if ($selectedDifficulty !== 'All') {
+        $activeFilterParts[] = 'Difficulty: ' . $selectedDifficulty;
+    }
+?>
+<div id="available-questions-section" tabindex="-1" style="margin-bottom: 10px; outline: none;">
+    <h2 style="margin: 0;">1. Available Questions</h2>
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 4px;">
+        <div style="font-size: 16px; font-weight: bold; color: #1e293b;">
+            QB: <?php echo $isCreatingNewBank ? '<span style="color:#0e7490;">New Question Bank (Unsaved XLSX)</span>' : h($selectedBank ?: 'None') ?> (<?php echo count($questions) ?>)
+        </div>
+        <?php if ($questions): ?>
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto;">
+                <a href="#filter-questions" onclick="openFilterModal(); return false;" style="background: #7b1fa2; color: #fff; text-decoration: none; padding: 7px 14px; border-radius: 4px; font-weight: bold; font-size: 14px; white-space: nowrap;">🔍 Filter &amp; Search<?php echo ! empty($activeFilterParts) ? ' (' . count($activeFilterParts) . ')' : '' ?></a>
+                <?php if (! empty($activeFilterParts)): ?>
+                    <a href="?bank=<?php echo urlencode($selectedBank) ?>&keep_basket=1" style="background: #2e7d32; color: #fff; text-decoration: none; padding: 7px 12px; border-radius: 4px; font-weight: bold; font-size: 13px; white-space: nowrap;">Reset Filters</a>
+                <?php endif; ?>
+            </div>
+        <?php else: ?>
+            <a href="#create-question" onclick="openCreateQuestionModal(); return false;" style="background: #d97706; color: #fff; text-decoration: none; padding: 7px 14px; border-radius: 4px; font-weight: bold; font-size: 14px; white-space: nowrap; margin-left: auto;">+ Create New Question</a>
+        <?php endif; ?>
+    </div>
+</div>
+
+<div id="createQuestionModal" class="teacher-modal-overlay<?php echo($isCreatingNewBank || $keepCreateQuestionOpen) ? ' open' : '' ?>" role="dialog" aria-modal="true" aria-labelledby="createQuestionTitle" onclick="closeCreateQuestionModal();">
+    <div class="teacher-modal teacher-modal-wide" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="createQuestionTitle">Create New Question <?php if ($isCreatingNewBank): ?><span class="badge" style="background:#0e7490; color:#fff; margin-left:8px; font-size:12px;">New Question Bank Mode — Template Headers Ready</span><?php endif; ?></h3>
+            <button type="button" class="teacher-modal-close" onclick="closeCreateQuestionModal();" aria-label="Close">&times;</button>
+        </div>
         <?php if ($isCreatingNewBank): ?>
             <div style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0c4a6e; padding:8px 12px; border-radius:4px; margin-bottom:12px; font-size:14px;">
                 <b>Template Header Format Loaded:</b> <code>Qno, Chapter, Category, Marks, Difficulty, Question_Text, Option_A, Option_B, Option_C, Option_D, Correct_Option, Answer_Text</code>.<br>
@@ -3516,62 +4565,73 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
                 </div>
             </div>
 
-            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <div class="teacher-modal-actions" style="justify-content: flex-start; flex-wrap: wrap;">
                 <button type="submit" name="add_new_question_to_bank" value="1" class="primary" onclick="return handleAddQuestionSubmit(event, this.form);">Save Question to Excel File</button>
                 <?php if ($isCreatingNewBank): ?>
                     <button type="submit" name="cancel_create_bank" value="1" class="secondary" formnovalidate>Cancel New QB</button>
                 <?php endif; ?>
+                <button type="button" class="secondary" onclick="closeCreateQuestionModal();" style="margin-left:auto;">Close</button>
             </div>
         </form>
     </div>
-</details>
+</div>
 <?php endif; ?>
 
 <?php if ($questions): ?>
-<div class="box theme-filter" style="margin-bottom: 15px;">
-    <h2>4. Filter & Search Questions</h2>
-    <form method="get" id="filter-form">
-        <input type="hidden" name="bank" value="<?php echo h($selectedBank) ?>">
-
-        <div style="display: flex; gap: 6px; margin-bottom: 10px; align-items: center;">
-            <input type="text" name="search" id="search-input" value="<?php echo h($searchQuery) ?>" placeholder="Search Q.No, questions, categories..." style="flex:1; margin:0;" autocomplete="off">
-            <a href="?bank=<?php echo urlencode($selectedBank) ?>&keep_basket=1" style="display:inline-block; font-size:14px; color:#fff; background:#2e7d32; border:1px solid #1b5e20; text-decoration:none; font-weight:bold; margin-left:4px; padding:6px 12px; border-radius:4px; white-space:nowrap; cursor:pointer;">REFRESH</a>
+<div id="filterModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="filterModalTitle" onclick="closeFilterModal();">
+    <div class="teacher-modal teacher-modal-wide" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="filterModalTitle">Filter &amp; Search Questions</h3>
+            <button type="button" class="teacher-modal-close" onclick="closeFilterModal();" aria-label="Close">&times;</button>
         </div>
+        <form method="get" id="filter-form">
+            <input type="hidden" name="bank" value="<?php echo h($selectedBank) ?>">
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px;">
-            <div class="filter-group">
-                <label>Category:</label>
-                <select name="category" onchange="this.form.submit()">
-                    <option>All</option>
-                    <?php foreach ($categories as $v): ?><option <?php echo $v === $selectedCategory ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
-                </select>
+            <div style="display: flex; gap: 6px; margin-bottom: 12px; align-items: center;">
+                <input type="text" name="search" id="search-input" value="<?php echo h($searchQuery) ?>" placeholder="Search Q.No, questions, categories..." style="flex:1; margin:0;" autocomplete="off">
+                <a href="?bank=<?php echo urlencode($selectedBank) ?>&keep_basket=1" style="display:inline-block; font-size:14px; color:#fff; background:#2e7d32; border:1px solid #1b5e20; text-decoration:none; font-weight:bold; padding:6px 12px; border-radius:4px; white-space:nowrap; cursor:pointer;">REFRESH</a>
             </div>
 
-            <div class="filter-group">
-                <label>Marks:</label>
-                <select name="marks" onchange="this.form.submit()">
-                    <option>All</option>
-                    <?php foreach ($marks as $v): ?><option <?php echo (string) $v === (string) $selectedMarks ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
-                </select>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px;">
+                <div class="filter-group">
+                    <label>Category:</label>
+                    <select name="category" onchange="this.form.submit()">
+                        <option>All</option>
+                        <?php foreach ($categories as $v): ?><option <?php echo $v === $selectedCategory ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="filter-group">
+                    <label>Marks:</label>
+                    <select name="marks" onchange="this.form.submit()">
+                        <option>All</option>
+                        <?php foreach ($marks as $v): ?><option <?php echo (string) $v === (string) $selectedMarks ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="filter-group">
+                    <label>Chapter:</label>
+                    <select name="chapter" onchange="this.form.submit()">
+                        <option>All</option>
+                        <?php foreach ($chapters as $v): ?><option <?php echo $v === $selectedChapter ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="filter-group">
+                    <label>Difficulty:</label>
+                    <select name="difficulty" onchange="this.form.submit()">
+                        <option>All</option>
+                        <?php foreach ($difficulties as $v): ?><option <?php echo $v === $selectedDifficulty ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
+                    </select>
+                </div>
             </div>
 
-            <div class="filter-group">
-                <label>Chapter:</label>
-                <select name="chapter" onchange="this.form.submit()">
-                    <option>All</option>
-                    <?php foreach ($chapters as $v): ?><option <?php echo $v === $selectedChapter ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
-                </select>
+            <div class="teacher-modal-actions">
+                <button type="submit" class="primary">Apply Search</button>
+                <button type="button" class="secondary" onclick="closeFilterModal();">Close</button>
             </div>
-
-            <div class="filter-group">
-                <label>Difficulty:</label>
-                <select name="difficulty" onchange="this.form.submit()">
-                    <option>All</option>
-                    <?php foreach ($difficulties as $v): ?><option <?php echo $v === $selectedDifficulty ? 'selected' : '' ?>><?php echo h($v) ?></option><?php endforeach; ?>
-                </select>
-            </div>
-        </div>
-    </form>
+        </form>
+    </div>
 </div>
 
 <form id="bulk-form" method="post">
@@ -3580,11 +4640,11 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 
 <div class="bulk-action-bar">
     <div class="stat" id="available-questions-stat" style="margin:0;">Showing <?php echo count($paginated) ?> of <?php echo $total ?> filtered questions</div>
-    <button form="bulk-form" name="bulk_add" class="primary bulk-action-btn">+ Add Selected to Basket</button>
+    <button form="bulk-form" name="bulk_add" class="primary bulk-action-btn">+ Add Selected</button>
 </div>
 
 <div class="table-responsive">
-    <table id="available-questions-table">
+    <table id="available-questions-table" data-filters-cleared="<?php echo $locateClearedFilters ? '1' : '0' ?>" data-resolved-page="<?php echo (int) $page ?>">
     <tr>
         <th>Question Details</th>
         <th style="width: 80px; text-align: center; vertical-align: bottom;">
@@ -3634,26 +4694,26 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
             </form>
         <?php else: ?>
             <div style="margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 6px;">
-                <span class="badge" style="background:#eeeeee; color:#333; border:1px solid #ccc;">🔢 Q.<?php echo h($q['QNo']) ?></span>
+                <span class="badge" style="background:#eeeeee; color:#333; border:1px solid #ccc; font-weight:bold;">Q.<?php echo h($q['QNo']) ?></span>
                 <span class="badge chapter-inline-trigger"
                       style="background:#e3f2fd; color:#0d47a1; border:1px solid #bbdefb; cursor:pointer;"
                       title="Click to edit chapter"
-                      onclick="toggleInlineChapterEdit('bank', '<?php echo h($id) ?>');">📖 <?php echo h($q['Chapter']) ?></span>
+                      onclick="toggleInlineChapterEdit('bank', '<?php echo h($id) ?>');"><?php echo h($q['Chapter']) ?></span>
                 <form method="post" class="inline-chapter-form" id="inline-chapter-bank-<?php echo h($id) ?>" style="display:none; margin:0; align-items:center; gap:4px;">
                     <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
                     <input type="text" name="edited_bank_chapter" value="<?php echo h($q['Chapter']) ?>" class="inline-chapter-input" data-qb-inline-key="Chapter" aria-label="Chapter" style="width:180px; padding:3px 6px;">
                     <button type="submit" class="success" name="save_bank_chapter" value="<?php echo h($id) ?>" style="padding:3px 7px; font-size:11px;">✓</button>
                     <button type="button" class="secondary" style="padding:3px 7px; font-size:11px;" onclick="toggleInlineChapterEdit('bank', '<?php echo h($id) ?>');">✕</button>
                 </form>
-                <?php foreach ([['Category', '🏷️', $q['Category']], ['Marks', '⭐', $q['Marks']], ['Difficulty', '⚡', $q['Difficulty']]] as $meta): ?>
-                    <span class="badge inline-meta-trigger" title="Click to edit <?php echo h($meta[0]); ?>" onclick="toggleInlineMetaEdit('bank', '<?php echo h($id) ?>', '<?php echo h($meta[0]); ?>');"><?php echo $meta[1] . ' ' . h($meta[2]) . ($meta[0] === 'Marks' ? ' Marks' : ''); ?></span>
+                <?php foreach ([['Category', $q['Category']], ['Marks', $q['Marks']], ['Difficulty', $q['Difficulty']]] as $meta): ?>
+                    <span class="badge inline-meta-trigger" title="Click to edit <?php echo h($meta[0]); ?>" onclick="toggleInlineMetaEdit('bank', '<?php echo h($id) ?>', '<?php echo h($meta[0]); ?>');"><?php echo ($meta[1] !== '' ? h($meta[1]) : 'Set ' . h($meta[0])) . ($meta[0] === 'Marks' && $meta[1] !== '' ? ' Marks' : ''); ?></span>
                     <form method="post" class="inline-meta-form" id="inline-meta-bank-<?php echo h($id) ?>-<?php echo strtolower($meta[0]); ?>" style="display:none; margin:0; align-items:center; gap:4px;">
                         <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
                         <input type="hidden" name="meta_field" value="<?php echo h($meta[0]) ?>">
                         <?php if ($meta[0] === 'Marks'): ?>
-                            <input type="number" name="edited_bank_meta" value="<?php echo h($meta[2]) ?>" class="inline-meta-input" data-qb-inline-key="Marks" aria-label="Marks" min="0.000001" step="any" inputmode="decimal" style="width:150px; padding:3px 6px;">
+                            <input type="number" name="edited_bank_meta" value="<?php echo h($meta[1]) ?>" class="inline-meta-input" data-qb-inline-key="Marks" aria-label="Marks" min="0.000001" step="any" inputmode="decimal" style="width:150px; padding:3px 6px;">
                         <?php else: ?>
-                            <input type="text" name="edited_bank_meta" value="<?php echo h($meta[2]) ?>" class="inline-meta-input" data-qb-inline-key="<?php echo h($meta[0]) ?>" aria-label="<?php echo h($meta[0]) ?>" style="width:150px; padding:3px 6px;">
+                            <input type="text" name="edited_bank_meta" value="<?php echo h($meta[1]) ?>" class="inline-meta-input" data-qb-inline-key="<?php echo h($meta[0]) ?>" aria-label="<?php echo h($meta[0]) ?>" style="width:150px; padding:3px 6px;">
                         <?php endif; ?>
                         <button type="submit" class="success" name="save_bank_meta" value="<?php echo h($id) ?>" style="padding:3px 7px; font-size:11px;">✓</button>
                         <button type="button" class="secondary" style="padding:3px 7px; font-size:11px;" onclick="toggleInlineMetaEdit('bank', '<?php echo h($id) ?>', '<?php echo h($meta[0]); ?>');">✕</button>
@@ -3685,18 +4745,22 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
             </form>
 
             <?php if ((string) $editBankId !== (string) $id): ?>
-                <form method="post" style="margin:0; width:100%;">
-                    <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
-                    <button type="submit"
-                            class="edit"
-                            name="edit_bank_id"
-                            value="<?php echo h($id) ?>"
-                            data-bank-row-id="<?php echo h($id) ?>"
-                            style="width:100%; padding: 4px 0; font-size: 12px;"
-                            onclick="sessionStorage.setItem('availableQuestionFocusId', this.dataset.bankRowId);">
-                        Edit
-                    </button>
-                </form>
+                <button type="button"
+                        class="edit"
+                        data-id="<?php echo h($id) ?>"
+                        data-qno="<?php echo h($q['QNo']) ?>"
+                        data-category="<?php echo h($q['Category']) ?>"
+                        data-marks="<?php echo h($q['Marks']) ?>"
+                        data-difficulty="<?php echo h($q['Difficulty']) ?>"
+                        data-question="<?php echo h(formatQuestionForEditor($q['Question'])) ?>"
+                        data-opt-a="<?php echo h($q['OptionA']) ?>"
+                        data-opt-b="<?php echo h($q['OptionB']) ?>"
+                        data-opt-c="<?php echo h($q['OptionC']) ?>"
+                        data-opt-d="<?php echo h($q['OptionD']) ?>"
+                        style="width:100%; padding: 4px 0; font-size: 12px;"
+                        onclick="openEditQuestionModal(this, 'bank');">
+                    Edit
+                </button>
             <?php endif; ?>
         </div>
     </td>
@@ -3706,7 +4770,10 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 </div>
 
 <div class="bulk-action-bar-end">
-    <button form="bulk-form" name="bulk_add" class="primary bulk-action-btn">+ Add Selected to Basket</button>
+    <div style="display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-items: center; margin-left: auto; max-width: 100%;">
+        <a href="#create-question" onclick="openCreateQuestionModal(); return false;" style="background: #d97706; color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 4px; font-weight: bold; font-size: 14px; white-space: nowrap;">+ Create New Question</a>
+        <button form="bulk-form" name="bulk_add" class="primary bulk-action-btn" style="margin-left: 0 !important;">+ Add Selected</button>
+    </div>
 </div>
 
 <div class="pagination" id="available-questions-pagination">
@@ -3732,7 +4799,16 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 
 <?php if ($selectedBank !== '' || ! empty($basket)): ?>
 <div id="basket-section" class="box theme-basket" style="margin-top:20px;">
-<h2>5. Selected Questions</h2>
+<h2>
+    <?php if (! empty($basket)): ?>
+        <a href="#basket-blueprint-container" class="blueprint-title-link" onclick="const el = document.getElementById('basket-blueprint-container'); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return false; }" title="Go to Basket Summary (Blueprint)">
+            2. Selected Questions in Basket
+            <span class="blueprint-jump-hint">↑ Blueprint</span>
+        </a>
+    <?php else: ?>
+        2. Selected Questions in Basket
+    <?php endif; ?>
+</h2>
 
 <form method="post" id="export-form">
     <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
@@ -3743,106 +4819,6 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
 </form>
 
 <?php if ($basket): ?>
-    <?php
-        $blueprint          = [];
-        $uniqueTypes        = [];
-        $grandTotalMarks    = 0;
-        $grandTotalQs       = 0;
-        $categoryTotalMarks = [];
-
-        foreach ($basket as $q) {
-            $chap = trim($q['Chapter']);
-            if ($chap === '') {
-                $chap = 'Uncategorized';
-            }
-
-            $secKey = getSectionKey($q);
-            $mks    = (int) $q['Marks'];
-
-            if (! in_array($secKey, $uniqueTypes)) {
-                $uniqueTypes[]               = $secKey;
-                $categoryTotalMarks[$secKey] = 0;
-            }
-
-            if (! isset($blueprint[$chap])) {
-                $blueprint[$chap] = ['total_marks' => 0, 'total_qs' => 0, 'types' => []];
-            }
-            if (! isset($blueprint[$chap]['types'][$secKey])) {
-                $blueprint[$chap]['types'][$secKey] = 0;
-            }
-
-            $blueprint[$chap]['types'][$secKey]++;
-            $blueprint[$chap]['total_marks'] += $mks;
-            $blueprint[$chap]['total_qs']++;
-
-            $categoryTotalMarks[$secKey] += $mks;
-            $grandTotalMarks             += $mks;
-            $grandTotalQs++;
-        }
-
-        usort($uniqueTypes, function ($a, $b) {
-            $wA = getSectionOrder($a);
-            $wB = getSectionOrder($b);
-            if ($wA === $wB) {
-                return strnatcmp($a, $b);
-            }
-
-            return $wA <=> $wB;
-        });
-
-        $blueprintSectionRomans = [];
-        foreach ($uniqueTypes as $sectionIndex => $sectionType) {
-            $blueprintSectionRomans[$sectionType] = sectionOrderRoman($sectionIndex);
-        }
-
-        ksort($blueprint);
-    ?>
-
-    <!-- 1. BLUEPRINT FIRST -->
-    <div id="basket-blueprint-container">
-        <h3>Basket Summary (Blueprint)</h3>
-        <div style="overflow-x:auto; margin-bottom: 18px;">
-            <table style="margin-top:0;">
-                <tr>
-                    <th>Chapter</th>
-                    <?php foreach ($uniqueTypes as $type):
-                            $tHash = md5($type);
-                    ?>
-                        <th id="blueprint_th_<?php echo $tHash ?>" style="text-align:center;" title="<?php echo h(getSectionHeading($type)) ?>"><?php echo h($blueprintSectionRomans[$type] ?? '') ?></th>
-                    <?php endforeach; ?>
-                    <th style="text-align:center; background:#dff0d8;">Total Qs</th>
-                    <th style="text-align:center; background:#dff0d8;">Weightage</th>
-                </tr>
-                <?php foreach ($blueprint as $chap => $data): ?>
-                <tr>
-                    <td><b><?php echo h($chap) ?></b></td>
-                    <?php foreach ($uniqueTypes as $type): ?>
-                        <td style="text-align:center;">
-                            <?php echo isset($data['types'][$type]) ? $data['types'][$type] : '<span style="color:#ccc;">-</span>' ?>
-                        </td>
-                    <?php endforeach; ?>
-                    <td style="text-align:center; background:#f9fdf9;"><b><?php echo $data['total_qs'] ?></b></td>
-                    <td style="text-align:center; background:#f9fdf9;"><b><?php echo $data['total_marks'] ?></b></td>
-                </tr>
-                <?php endforeach; ?>
-                <tr style="background:#eef1f5;">
-                    <td><b>GRAND TOTAL</b></td>
-                    <?php foreach ($uniqueTypes as $type):
-                            $colTotalQs = 0;
-                            foreach ($blueprint as $data) {
-                                $colTotalQs += $data['types'][$type] ?? 0;
-                            }
-                            $colTotalMks = $categoryTotalMarks[$type] ?? 0;
-                    ?>
-                        <td style="text-align:center;"><b><?php echo $colTotalQs ?> (<?php echo $colTotalMks ?>)</b></td>
-                    <?php endforeach; ?>
-                    <td style="text-align:center; background:#dff0d8; color:#245b25;"><b><?php echo $grandTotalQs ?></b></td>
-                    <td style="text-align:center; background:#dff0d8; color:#245b25;"><b><?php echo $grandTotalMarks ?></b></td>
-                </tr>
-            </table>
-        </div>
-    </div>
-    <hr style="border:0; border-top:1px solid #c5e1a5; margin-bottom:12px;">
 
 <?php
     $groupedBasket = [];
@@ -3870,12 +4846,7 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
     }
 ?>
 
-<div class="bulk-action-bar">
-    <div class="sec-collapse-controls">
-        <button type="button" class="sec-collapse-btn" onclick="toggleAllBasketSections(true)">▾ Expand All Sections</button>
-        <button type="button" class="sec-collapse-btn" onclick="toggleAllBasketSections(false)">▸ Collapse All Sections</button>
-        <span class="small" style="margin-left:4px;">(Click any section bar below to expand/collapse; use ▲ / ▼ to change section order; edit heading inline)</span>
-    </div>
+<div class="bulk-action-bar" style="justify-content: flex-end;">
     <button form="bulk-remove-form" name="bulk_remove" class="danger bulk-action-btn" onclick="return confirm('Remove selected questions from the basket?');">- Remove Selected</button>
 </div>
 
@@ -3916,6 +4887,10 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
                             <button type="button" class="sec-sort-btn" title="Move section up" aria-label="Move section up" onclick="moveBasketSection('<?php echo $hash ?>', -1)">▲</button>
                             <button type="button" class="sec-sort-btn" title="Move section down" aria-label="Move section down" onclick="moveBasketSection('<?php echo $hash ?>', 1)">▼</button>
                         </span>
+                        <span class="sec-meta-info">
+                            <?php echo h(getSectionMarksSummary($groupQuestions)) ?>
+                        </span>
+                        <span class="sec-save-status" id="sec-save-status-<?php echo $hash ?>">✓ Saved</span>
                         <input type="text"
                             name="section_heading[<?php echo $hash ?>]"
                             value="<?php echo h($currentHeading) ?>"
@@ -3925,10 +4900,6 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
                             onclick="event.stopPropagation();"
                             placeholder="Custom Section Heading"
                             title="Edit section heading (Auto-saved)">
-                        <span class="sec-meta-info">
-                            (<?php echo h($sectionKey) ?> — <?php echo h(getSectionMarksSummary($groupQuestions)) ?>)
-                        </span>
-                        <span class="sec-save-status" id="sec-save-status-<?php echo $hash ?>">✓ Saved</span>
                     </div>
                 </div>
             </th>
@@ -3972,12 +4943,20 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
                     </form>
                 <?php else: ?>
                     <div style="margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 6px;">
-                        <span class="badge" style="background:#eeeeee; color:#333; border:1px solid #ccc;">🔢 Q.<?php echo h($q['QNo']) ?></span>
-                                <span class="badge" style="background:#e3f2fd; color:#0d47a1; border:1px solid #bbdefb;">📖 <?php echo h($q['Chapter']) ?></span>
-                        <span class="badge" style="background:#fff3e0; color:#e65100; border:1px solid #ffe0b2;">🏷️ <?php echo h($q['Category']) ?></span>
-                        <span class="badge" style="background:#e8f5e9; color:#1b5e20; border:1px solid #c8e6c9;">⭐ <?php echo h($q['Marks']) ?> Marks</span>
+                        <?php $isBankLinked = (is_int($id) || (is_string($id) && ctype_digit((string) $id))) && isset($questions[(int) $id]); ?>
+                        <?php if ($isBankLinked): ?>
+                            <a href="?bank=<?php echo urlencode($selectedBank) ?>&keep_basket=1&locate_q=<?php echo (int) $id ?>"
+                               class="badge q-bank-jump-link"
+                               onclick="jumpToBankQuestion(<?php echo (int) $id ?>); return false;"
+                               title="Go to Q.<?php echo h($q['QNo']) ?> in 1. Available Questions">Q.<?php echo h($q['QNo']) ?> &#8599;</a>
+                        <?php else: ?>
+                            <span class="badge" style="background:#eeeeee; color:#333; border:1px solid #ccc; font-weight:bold;" title="Not linked to a row in the active Question Bank">Q.<?php echo h($q['QNo']) ?></span>
+                        <?php endif; ?>
+                        <span class="badge" style="background:#e3f2fd; color:#0d47a1; border:1px solid #bbdefb;"><?php echo h($q['Chapter']) ?></span>
+                        <span class="badge" style="background:#fff3e0; color:#e65100; border:1px solid #ffe0b2;"><?php echo h($q['Category']) ?></span>
+                        <span class="badge" style="background:#e8f5e9; color:#1b5e20; border:1px solid #c8e6c9;"><?php echo h($q['Marks']) ?> Marks</span>
                         <?php if ($q['Difficulty'] !== ''): ?>
-                            <span class="badge" style="background:#f3e5f5; color:#4a148c; border:1px solid #e1bee7;">⚡ <?php echo h($q['Difficulty']) ?></span>
+                            <span class="badge" style="background:#f3e5f5; color:#4a148c; border:1px solid #e1bee7;"><?php echo h($q['Difficulty']) ?></span>
                         <?php endif; ?>
                     </div>
 
@@ -3998,11 +4977,21 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
                         <button class="danger" name="remove" value="<?php echo $id ?>" title="Remove" style="width:100%; padding: 6px 0;">-</button>
                     </form>
 
-                    <?php if ((string) $editId !== (string) $id): ?>
-                        <form method="post" style="margin:0; width:100%;">
-                            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
-                            <button class="edit" name="edit_id" value="<?php echo h($id) ?>" style="width:100%; padding: 4px 0; font-size: 12px;">Edit</button>
-                        </form>
+                    <?php if (canEditBasketQuestions() && (string) $editId !== (string) $id): ?>
+                        <button type="button"
+                                class="edit"
+                                data-id="<?php echo h($id) ?>"
+                                data-qno="<?php echo h($q['QNo']) ?>"
+                                data-category="<?php echo h($q['Category']) ?>"
+                                data-marks="<?php echo h($q['Marks']) ?>"
+                                data-difficulty="<?php echo h($q['Difficulty']) ?>"
+                                data-question="<?php echo h(formatQuestionForEditor($q['Question'])) ?>"
+                                data-opt-a="<?php echo h($q['OptionA']) ?>"
+                                data-opt-b="<?php echo h($q['OptionB']) ?>"
+                                data-opt-c="<?php echo h($q['OptionC']) ?>"
+                                data-opt-d="<?php echo h($q['OptionD']) ?>"
+                                style="width:100%; padding: 4px 0; font-size: 12px;"
+                                onclick="openEditQuestionModal(this, 'basket');">Edit</button>
                     <?php endif; ?>
                 </div>
             </td>
@@ -4032,29 +5021,7 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
     $docFont = $_SESSION['doc_config']['doc_font'] ?? 'Cambria';
 ?>
 <div id="preview-section" class="box theme-preview" style="margin-top:20px;">
-    <h2>6. Document Preview & Export</h2>
-
-    <div style="margin-bottom: 20px;">
-        <label style="display:block; font-weight:bold; margin-bottom: 5px;">Document Configuration:</label>
-        <div class="grid">
-            <input type="text" id="input_school_name" name="school_name" value="<?php echo h($docSchool) ?>" placeholder="School name" form="export-form" style="text-transform:uppercase;">
-            <input type="text" id="input_paper_title" name="paper_title" value="<?php echo h($docTitle) ?>" placeholder="Paper title" form="export-form" style="text-transform:uppercase;">
-            <div class="document-meta-fields">
-                <div><label for="input_class_name">Class:</label><input type="text" id="input_class_name" name="class_name" value="<?php echo h($docClass) ?>" placeholder="Eg: 10th Std" form="export-form" style="text-transform:uppercase;"></div>
-                <div><label for="input_subject_name">Subject:</label><input type="text" id="input_subject_name" name="subject_name" value="<?php echo h($docSubject) ?>" placeholder="Eg: English" form="export-form" style="text-transform:uppercase;"></div>
-
-            </div>
-
-            <!-- FEATURE 2: Font Support Dropdown -->
-            <select name="doc_font" id="input_doc_font" form="export-form">
-                <option value="Cambria" <?php echo $docFont === 'Cambria' ? 'selected' : '' ?>>Cambria</option>
-                <option value="Arial" <?php echo $docFont === 'Arial' ? 'selected' : '' ?>>Arial</option>
-                <option value="Tunga" <?php echo $docFont === 'Tunga' ? 'selected' : '' ?>>Tunga (Kannada)</option>
-                <option value="Nudi 01 e" <?php echo $docFont === 'Nudi 01 e' ? 'selected' : '' ?>>Nudi (Kannada)</option>
-                <option value="Arial Unicode MS" <?php echo $docFont === 'Arial Unicode MS' ? 'selected' : '' ?>>Arial Unicode MS</option>
-            </select>
-        </div>
-    </div>
+    <h2>3. Document Preview &amp; Generate</h2>
 
     <div id="doc-preview-container" class="doc-preview-container" tabindex="-1" style="outline:none;">
         <!-- FEATURE 2: Applied inline font to dynamically match dropdown selection -->
@@ -4159,7 +5126,27 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
     })();
     </script>
 
-    <br>
+    <div style="margin-top: 16px; margin-bottom: 16px;">
+        <label style="display:block; font-weight:bold; margin-bottom: 5px;">Document Configuration:</label>
+        <div class="grid">
+            <input type="text" id="input_school_name" name="school_name" value="<?php echo h($docSchool) ?>" placeholder="School name" form="export-form" style="text-transform:uppercase;">
+            <input type="text" id="input_paper_title" name="paper_title" value="<?php echo h($docTitle) ?>" placeholder="Paper title" form="export-form" style="text-transform:uppercase;">
+            <div class="document-meta-fields">
+                <div><label for="input_class_name">Class:</label><input type="text" id="input_class_name" name="class_name" value="<?php echo h($docClass) ?>" placeholder="Eg: 10th Std" form="export-form" style="text-transform:uppercase;"></div>
+                <div><label for="input_subject_name">Subject:</label><input type="text" id="input_subject_name" name="subject_name" value="<?php echo h($docSubject) ?>" placeholder="Eg: English" form="export-form" style="text-transform:uppercase;"></div>
+            </div>
+
+            <!-- FEATURE 2: Font Support Dropdown -->
+            <select name="doc_font" id="input_doc_font" form="export-form">
+                <option value="Cambria" <?php echo $docFont === 'Cambria' ? 'selected' : '' ?>>Cambria</option>
+                <option value="Arial" <?php echo $docFont === 'Arial' ? 'selected' : '' ?>>Arial</option>
+                <option value="Tunga" <?php echo $docFont === 'Tunga' ? 'selected' : '' ?>>Tunga (Kannada)</option>
+                <option value="Nudi 01 e" <?php echo $docFont === 'Nudi 01 e' ? 'selected' : '' ?>>Nudi (Kannada)</option>
+                <option value="Arial Unicode MS" <?php echo $docFont === 'Arial Unicode MS' ? 'selected' : '' ?>>Arial Unicode MS</option>
+            </select>
+        </div>
+    </div>
+
     <div style="display:flex; flex-wrap:wrap; gap:10px;">
         <button type="button" class="success" style="font-size: 16px; padding: 8px 16px; background-color: #28a745;" onclick="openSaveModal()">💾 Save Question Paper</button>
         <button class="primary" name="export" form="export-form" style="font-size: 16px; padding: 8px 16px;">⬇ Generate Word DOCX</button>
@@ -4171,6 +5158,86 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
     </div>
 </div>
 <?php endif; ?>
+
+<div id="importCreateBankModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="importCreateBankTitle" onclick="closeImportBankModal();">
+    <div class="teacher-modal" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="importCreateBankTitle"><?php echo isAdmin() ? 'Add/Create Question Bank' : 'Create Question Bank' ?></h3>
+            <button type="button" class="teacher-modal-close" onclick="closeImportBankModal();" aria-label="Close">&times;</button>
+        </div>
+        <?php if (isAdmin()): ?>
+        <p class="small" style="margin-top:0;">Importing for: <b><?php echo h($activeOwner['display_name']) ?></b> — <?php echo h($activeOwner['subject']) ?></p>
+        <p class="small">Required: <b>QNo, Chapter, Category, Question, Marks</b></p>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+            <form method="post" enctype="multipart/form-data" id="import-bank-form" style="margin:0;">
+                <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+                <input type="hidden" name="import_bank" value="1">
+                <input type="hidden" name="owner" value="<?php echo (int) $activeOwnerId ?>">
+                <input type="file" name="question_bank" id="question_bank_file" accept=".xlsx" required style="display:none;" onchange="handleImportFileSelection(this)">
+                <button type="button" class="primary" id="import-bank-btn" onclick="document.getElementById('question_bank_file').click()" style="width:100%; padding:8px 12px;">📂 Import XLSX</button>
+            </form>
+            <form method="post" id="create-new-qb-form" style="margin:0;">
+                <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+                <input type="hidden" name="start_create_bank" value="1">
+                <input type="hidden" name="owner" value="<?php echo (int) $activeOwnerId ?>">
+                <button type="submit" class="success" id="create-new-qb-btn" onclick="return handleCreateNewBankClick(event);" style="width:100%; padding:8px 12px;">➕ Create New Question Bank</button>
+            </form>
+        </div>
+        <?php else: ?>
+        <p class="small" style="margin-top:0;">Workspace: <b><?php echo h($activeOwner['display_name']) ?></b> — <?php echo h($activeOwner['subject']) ?></p>
+        <p class="small">Start a new Question Bank using the built-in template.</p>
+        <form method="post" id="create-new-qb-form" style="margin: 0;">
+            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+            <input type="hidden" name="start_create_bank" value="1">
+            <button type="submit" class="success" id="create-new-qb-btn" onclick="return handleCreateNewBankClick(event);" style="width:100%; padding:8px 12px;">➕ Create New Question Bank</button>
+        </form>
+        <?php endif; ?>
+        <div class="teacher-modal-actions">
+            <button type="button" class="secondary" onclick="closeImportBankModal();">Close</button>
+        </div>
+    </div>
+</div>
+
+<div id="editQuestionModal" class="teacher-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="editQuestionTitle" onclick="closeEditQuestionModal();">
+    <div class="teacher-modal teacher-modal-wide" onclick="event.stopPropagation();">
+        <div class="teacher-modal-header">
+            <h3 id="editQuestionTitle">Edit Question</h3>
+            <button type="button" class="teacher-modal-close" onclick="closeEditQuestionModal();" aria-label="Close">&times;</button>
+        </div>
+        <form method="post" id="editQuestionForm" onsubmit="return handleEditModalSubmit(event, this);">
+            <input type="hidden" name="csrf" value="<?php echo h($csrf) ?>">
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+                <div style="flex: 1; min-width: 120px;">
+                    <label for="modal_edit_category" class="small" style="font-weight:bold; display:block; margin-bottom:3px;">Category</label>
+                    <input type="text" name="edited_bank_category" id="modal_edit_category" style="width:100%;">
+                </div>
+                <div style="flex: 1; min-width: 80px;">
+                    <label for="modal_edit_marks" class="small" style="font-weight:bold; display:block; margin-bottom:3px;">Marks</label>
+                    <input type="text" name="edited_bank_marks" id="modal_edit_marks" style="width:100%;">
+                </div>
+                <div style="flex: 1; min-width: 100px;">
+                    <label for="modal_edit_difficulty" class="small" style="font-weight:bold; display:block; margin-bottom:3px;">Difficulty</label>
+                    <input type="text" name="edited_bank_difficulty" id="modal_edit_difficulty" style="width:100%;">
+                </div>
+            </div>
+
+            <label for="modal_edit_question" class="small" style="font-weight:bold; display:block; margin-bottom:4px;">Question Text</label>
+            <textarea name="edited_bank_question" id="modal_edit_question" class="ck-question-editor" rows="4" style="width:100%; padding:5px; margin-bottom:8px;"></textarea>
+
+            <div id="modal_edit_options_grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; margin-bottom: 8px;">
+                <div><label for="modal_edit_opt_a" class="small" style="font-weight:bold; display:block; margin-bottom:2px;">Option A</label><input type="text" name="edited_bank_option_a" id="modal_edit_opt_a" style="width:100%;"></div>
+                <div><label for="modal_edit_opt_b" class="small" style="font-weight:bold; display:block; margin-bottom:2px;">Option B</label><input type="text" name="edited_bank_option_b" id="modal_edit_opt_b" style="width:100%;"></div>
+                <div><label for="modal_edit_opt_c" class="small" style="font-weight:bold; display:block; margin-bottom:2px;">Option C</label><input type="text" name="edited_bank_option_c" id="modal_edit_opt_c" style="width:100%;"></div>
+                <div><label for="modal_edit_opt_d" class="small" style="font-weight:bold; display:block; margin-bottom:2px;">Option D</label><input type="text" name="edited_bank_option_d" id="modal_edit_opt_d" style="width:100%;"></div>
+            </div>
+
+            <div class="teacher-modal-actions">
+                <button type="button" class="secondary" onclick="closeEditQuestionModal();">Cancel</button>
+                <button type="submit" id="modal_edit_save_btn" class="success" name="save_bank_edit" value="">Save</button>
+            </div>
+        </form>
+    </div>
+</div>
 
 <!-- Save New Question Bank (.xlsx) Modal (Triggered when saving the 1st question of a new QB) -->
 <div id="saveNewBankModal" class="modal-overlay">
@@ -4216,6 +5283,14 @@ input[type=checkbox] { transform: scale(1.2); cursor: pointer; margin: 0; }
             <button type="button" class="danger" id="btnDiscardAndContinue" onclick="discardAndContinueAction()">🗑 Discard & Continue</button>
             <button type="button" class="success" id="btnSaveAndContinue" onclick="saveAndContinueAction()">💾 Save & Continue</button>
         </div>
+    </div>
+</div>
+
+<div id="loadingOverlay" class="loading-overlay" role="status" aria-live="polite">
+    <div class="loading-box">
+        <div class="loading-hourglass">⏳</div>
+        <div id="loadingMessage" style="font-weight:bold; font-size:16px; color:#1e293b;">Loading Question Paper...</div>
+        <div class="small" style="margin-top:4px; color:#64748b;">Please wait...</div>
     </div>
 </div>
 
@@ -4299,6 +5374,9 @@ function handleImportFileSelection(fileInput) {
         btn.disabled = true;
     }
     clearExpandedSectionsMemory();
+    if (typeof showLoadingOverlay === 'function') {
+        showLoadingOverlay('Importing Question Bank...');
+    }
     fileInput.form.submit();
 }
 
@@ -4318,6 +5396,9 @@ function handleCreateNewBankClick(event) {
         return false;
     }
     clearExpandedSectionsMemory();
+    if (typeof showLoadingOverlay === 'function') {
+        showLoadingOverlay('Preparing New Question Bank...');
+    }
     return true;
 }
 
@@ -4901,6 +5982,99 @@ function handleAddQuestionSubmit(event, formEl) {
     return true;
 }
 
+function setModalEditorData(textarea, html, attempt = 0) {
+    if (!textarea) return;
+    textarea.value = html;
+    const editor = window.ckEditorsMap && window.ckEditorsMap.get(textarea);
+    if (editor) {
+        editor.setData(html);
+        setTimeout(() => focusCkEditorForTextarea(textarea), 50);
+        return;
+    }
+    if (attempt < 20) {
+        setTimeout(() => setModalEditorData(textarea, html, attempt + 1), 60);
+    }
+}
+
+function openEditQuestionModal(button, mode) {
+    if (mode === 'basket' && !canEditBasketQuestions) return;
+    const modal = document.getElementById('editQuestionModal');
+    if (!modal || !button) return;
+
+    const titleEl = document.getElementById('editQuestionTitle');
+    const qno = button.dataset.qno || '';
+    if (titleEl) {
+        titleEl.textContent = (mode === 'basket' ? 'Edit Basket Question' : 'Edit Question') + (qno ? ' (Q.' + qno + ')' : '');
+    }
+
+    const catEl = document.getElementById('modal_edit_category');
+    const marksEl = document.getElementById('modal_edit_marks');
+    const diffEl = document.getElementById('modal_edit_difficulty');
+    const optA = document.getElementById('modal_edit_opt_a');
+    const optB = document.getElementById('modal_edit_opt_b');
+    const optC = document.getElementById('modal_edit_opt_c');
+    const optD = document.getElementById('modal_edit_opt_d');
+    const optGrid = document.getElementById('modal_edit_options_grid');
+    const saveBtn = document.getElementById('modal_edit_save_btn');
+    const textarea = document.getElementById('modal_edit_question');
+
+    const cat = button.dataset.category || '';
+    const a = button.dataset.optA || '';
+    const b = button.dataset.optB || '';
+    const c = button.dataset.optC || '';
+    const d = button.dataset.optD || '';
+
+    if (catEl) catEl.value = cat;
+    if (marksEl) marksEl.value = button.dataset.marks || '';
+    if (diffEl) diffEl.value = button.dataset.difficulty || '';
+    if (optA) optA.value = a;
+    if (optB) optB.value = b;
+    if (optC) optC.value = c;
+    if (optD) optD.value = d;
+
+    if (optGrid) {
+        const showOpts = (a !== '' || b !== '' || c !== '' || d !== '' || cat.toLowerCase().includes('mcq'));
+        optGrid.style.display = showOpts ? 'grid' : 'none';
+    }
+
+    if (saveBtn) {
+        saveBtn.name = (mode === 'basket') ? 'save_edit' : 'save_bank_edit';
+        saveBtn.value = button.dataset.id || '';
+    }
+
+    modal.classList.add('open');
+    if (typeof initCkEditors === 'function') {
+        initCkEditors();
+    }
+    setModalEditorData(textarea, button.dataset.question || '');
+}
+
+function closeEditQuestionModal() {
+    const modal = document.getElementById('editQuestionModal');
+    if (!modal) return;
+    modal.classList.remove('open');
+}
+
+function handleEditModalSubmit(event, formEl) {
+    syncAllCkEditors();
+    const qTextarea = formEl.querySelector('textarea[name="edited_bank_question"]');
+    if (qTextarea && isHtmlContentEmpty(qTextarea.value)) {
+        event.preventDefault();
+        alert('Question text cannot be empty.');
+        focusCkEditorForTextarea(qTextarea);
+        return false;
+    }
+    rememberEditScrollPosition();
+    const saveBtn = document.getElementById('modal_edit_save_btn');
+    if (saveBtn && saveBtn.name === 'save_bank_edit') {
+        sessionStorage.setItem('availableQuestionFocusId', saveBtn.value || '');
+    }
+    if (typeof showLoadingOverlay === 'function') {
+        showLoadingOverlay('Saving Question...');
+    }
+    return true;
+}
+
 function handleBankEditSubmit(event, formEl) {
     if (formEl.dataset.cancelling === '1') {
         return true;
@@ -5228,6 +6402,25 @@ function confirmDeleteQuestionBank() {
     return confirm(`Are you sure you want to delete the Question Bank "${bankName}"? \n\nThe file will be moved to the trash.${basketWarning}`);
 }
 
+function showLoadingOverlay(message) {
+    const overlay = document.getElementById('loadingOverlay');
+    const msgEl = document.getElementById('loadingMessage');
+    if (msgEl && message) msgEl.textContent = message;
+    if (overlay) overlay.classList.add('open');
+}
+
+function loadingMessageForAction(action) {
+    if (action === 'load_paper') return 'Loading Question Paper...';
+    if (action === 'switch_bank') return 'Loading Question Bank...';
+    if (action === 'create_new_qb') return 'Preparing New Question Bank...';
+    return 'Saving Question Paper...';
+}
+
+window.addEventListener('pageshow', function () {
+    const overlay = document.getElementById('loadingOverlay');
+    if (overlay) overlay.classList.remove('open');
+});
+
 function handleBankChange(selectEl) {
     const currentBank = selectEl.getAttribute('data-current') || '';
     const newBank = selectEl.value;
@@ -5244,19 +6437,33 @@ function handleBankChange(selectEl) {
         document.getElementById('unsavedBasketModal').style.display = 'flex';
     } else {
         clearExpandedSectionsMemory();
+        showLoadingOverlay('Loading Question Bank...');
         selectEl.form.submit();
     }
 }
 
-function handleLoadPaperClick(event, formEl) {
-    const paperPath = formEl.saved_paper_path ? formEl.saved_paper_path.value : '';
-    if (!paperPath) {
-        alert('Please select a paper first.');
-        return false;
+function submitLoadPaperForm(formEl) {
+    if (!formEl) return;
+    let hiddenLoad = formEl.querySelector('input[name="load_paper"]');
+    if (!hiddenLoad) {
+        hiddenLoad = document.createElement('input');
+        hiddenLoad.type = 'hidden';
+        hiddenLoad.name = 'load_paper';
+        hiddenLoad.value = '1';
+        formEl.appendChild(hiddenLoad);
+    }
+    showLoadingOverlay('Loading Question Paper...');
+    formEl.submit();
+}
+
+function handleSavedPaperChange(selectEl) {
+    const currentPaper = selectEl.getAttribute('data-current') || '';
+    const paperPath = selectEl.value;
+    if (!paperPath || paperPath === currentPaper) {
+        return;
     }
 
     if (basketCount > 0) {
-        event.preventDefault();
         pendingUnsavedAction = 'load_paper';
         pendingUnsavedTarget = paperPath;
         const msgEl = document.getElementById('unsavedBasketMessage');
@@ -5266,11 +6473,11 @@ function handleLoadPaperClick(event, formEl) {
         document.getElementById('btnDiscardAndContinue').innerText = '🗑 Discard & Load QP';
         document.getElementById('btnSaveAndContinue').innerText = '💾 Save & Load QP';
         document.getElementById('unsavedBasketModal').style.display = 'flex';
-        return false;
+        return;
     }
 
     clearExpandedSectionsMemory();
-    return true;
+    submitLoadPaperForm(selectEl.form);
 }
 
 function cancelUnsavedAction() {
@@ -5278,6 +6485,11 @@ function cancelUnsavedAction() {
         const selectEl = document.getElementById('bank-select');
         if (selectEl) {
             selectEl.value = selectEl.getAttribute('data-current') || '';
+        }
+    } else if (pendingUnsavedAction === 'load_paper') {
+        const paperSelectEl = document.getElementById('saved-paper-select');
+        if (paperSelectEl) {
+            paperSelectEl.value = paperSelectEl.getAttribute('data-current') || '';
         }
     }
     pendingUnsavedAction = null;
@@ -5289,16 +6501,12 @@ function discardAndContinueAction() {
     clearExpandedSectionsMemory();
     document.getElementById('unsavedBasketModal').style.display = 'none';
     if (pendingUnsavedAction === 'switch_bank') {
+        showLoadingOverlay('Loading Question Bank...');
         document.getElementById('select-bank-form').submit();
     } else if (pendingUnsavedAction === 'load_paper') {
-        const loadForm = document.getElementById('load-paper-form');
-        const hiddenLoad = document.createElement('input');
-        hiddenLoad.type = 'hidden';
-        hiddenLoad.name = 'load_paper';
-        hiddenLoad.value = '1';
-        loadForm.appendChild(hiddenLoad);
-        loadForm.submit();
+        submitLoadPaperForm(document.getElementById('load-paper-form'));
     } else if (pendingUnsavedAction === 'create_new_qb') {
+        showLoadingOverlay('Preparing New Question Bank...');
         document.getElementById('create-new-qb-form').submit();
     }
 }
@@ -5320,6 +6528,7 @@ function submitDirectSave(afterAction = '', afterTarget = '') {
     submitTrigger.name = 'save_json';
     submitTrigger.value = '1';
     form.appendChild(submitTrigger);
+    showLoadingOverlay(loadingMessageForAction(afterAction));
     form.submit();
     return true;
 }
@@ -5408,6 +6617,7 @@ function processSave() {
     submitTrigger.name = 'save_json';
     submitTrigger.value = '1';
     form.appendChild(submitTrigger);
+    showLoadingOverlay(loadingMessageForAction(pendingUnsavedAction));
     form.submit();
 }
 
@@ -5465,9 +6675,61 @@ document.addEventListener("DOMContentLoaded", function() {
     if (teacherEditCancel) teacherEditCancel.addEventListener('click', closeTeacherEditModal);
     if (teacherModal) teacherModal.addEventListener('click', closeTeacherEditModal);
     document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape' && teacherModal && teacherModal.classList.contains('open')) {
+        if (e.key !== 'Escape') return;
+        const unsavedModal = document.getElementById('unsavedBasketModal');
+        if (unsavedModal && unsavedModal.style.display === 'flex') return;
+        const saveNewBankModal = document.getElementById('saveNewBankModal');
+        if (saveNewBankModal && saveNewBankModal.style.display === 'flex') return;
+        if (teacherModal && teacherModal.classList.contains('open')) {
             closeTeacherEditModal();
+            return;
         }
+        const adminModal = document.getElementById('adminTeachersModal');
+        if (adminModal && adminModal.classList.contains('open')) {
+            closeAdminModal();
+            return;
+        }
+        const cpModal = document.getElementById('changePasswordModal');
+        if (cpModal && cpModal.classList.contains('open')) {
+            closeChangePassword();
+            return;
+        }
+        const sbModal = document.getElementById('selectBankModal');
+        if (sbModal && sbModal.classList.contains('open')) {
+            closeSelectBankModal();
+            return;
+        }
+        const lpModal = document.getElementById('loadPaperModal');
+        if (lpModal && lpModal.classList.contains('open')) {
+            closeLoadPaperModal();
+            return;
+        }
+        const cqModal = document.getElementById('createQuestionModal');
+        if (cqModal && cqModal.classList.contains('open')) {
+            closeCreateQuestionModal();
+            return;
+        }
+        const flModal = document.getElementById('filterModal');
+        if (flModal && flModal.classList.contains('open')) {
+            closeFilterModal();
+            return;
+        }
+        const icModal = document.getElementById('importCreateBankModal');
+        if (icModal && icModal.classList.contains('open')) {
+            closeImportBankModal();
+            return;
+        }
+        const suModal = document.getElementById('selectUserModal');
+        if (suModal && suModal.classList.contains('open')) {
+            closeSelectUserModal();
+            return;
+        }
+        const eqModal = document.getElementById('editQuestionModal');
+        if (eqModal && eqModal.classList.contains('open')) {
+            closeEditQuestionModal();
+            return;
+        }
+        closeAppMenu();
     });
 
     const inputSchool = document.getElementById('input_school_name');
@@ -5580,12 +6842,6 @@ document.addEventListener("DOMContentLoaded", function() {
     const filterForm = document.getElementById('filter-form');
 
     if (searchInput && filterForm) {
-        searchInput.addEventListener('keydown', function(e) {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-            }
-        });
-
         searchInput.addEventListener('input', function() {
             clearTimeout(searchTimeout);
             searchTimeout = setTimeout(() => {
@@ -5614,6 +6870,7 @@ document.addEventListener("DOMContentLoaded", function() {
                             document.getElementById('available-questions-stat').innerHTML = newStat.innerHTML;
                             document.getElementById('available-questions-table').innerHTML = newTable.innerHTML;
                             document.getElementById('available-questions-pagination').innerHTML = newPagination.innerHTML;
+                            window.history.replaceState({}, '', url);
                             initCkEditors();
                         }
 
@@ -5627,8 +6884,9 @@ document.addEventListener("DOMContentLoaded", function() {
     if (exportBtn) {
         exportBtn.addEventListener('click', function(e) {
             syncAllCkEditors();
-            const hasOpenEdits = document.querySelector('textarea[name="edited_question"]') ||
-                                 document.querySelector('textarea[name="edited_bank_question"]');
+            const eqModalOpen = document.getElementById('editQuestionModal')?.classList.contains('open');
+            const hasOpenEdits = eqModalOpen ||
+                                 document.querySelector('textarea[name="edited_question"]');
 
             if (hasOpenEdits) {
                 if (!confirm("⚠️ You have an unsaved edit currently open. If you generate the DOCX now, your recent edit will NOT be included. Do you want to proceed without saving?")) {
@@ -5640,7 +6898,7 @@ document.addEventListener("DOMContentLoaded", function() {
 });
 </script>
 
-<?php if ($scrollToAvailableQuestions && ! $scrollToCreateQuestion && $editingBasketId === null && ! $scrollToPreview && ! $scrollToBasket && $justEditedBankId === null): ?>
+<?php if ($scrollToAvailableQuestions && ! $scrollToCreateQuestion && $editingBasketId === null && ! $scrollToPreview && ! $scrollToBasket && $justEditedBankId === null && $locateBankId === null): ?>
 <script>
 document.addEventListener("DOMContentLoaded", function() {
     const availableSec = document.getElementById("available-questions-section");
@@ -5655,15 +6913,7 @@ document.addEventListener("DOMContentLoaded", function() {
 <?php if ($scrollToCreateQuestion): ?>
 <script>
 document.addEventListener("DOMContentLoaded", function() {
-    const createDetails = document.getElementById("create-question-details");
-    const firstInput = document.getElementById("new_qno_input");
-    if (createDetails) {
-        createDetails.open = true;
-        createDetails.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-    if (firstInput) {
-        setTimeout(() => firstInput.focus({ preventScroll: true }), 200);
-    }
+    openCreateQuestionModal();
 });
 </script>
 <?php endif; ?>
@@ -5732,6 +6982,14 @@ document.addEventListener("DOMContentLoaded", function() {
     if (editButton) {
         setTimeout(() => editButton.focus({ preventScroll: true }), 250);
     }
+});
+</script>
+<?php endif; ?>
+
+<?php if ($locateBankId !== null): ?>
+<script>
+document.addEventListener("DOMContentLoaded", function() {
+    highlightAndScrollToBankRow(<?php echo (int) $locateBankId; ?>);
 });
 </script>
 <?php endif; ?>
