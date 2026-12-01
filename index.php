@@ -613,7 +613,99 @@
             return $baseMessage;
         }
 
-        function loadQuestionBank(string $path): array
+        function buildAutocompleteRows(array $questions): array
+        {
+            $rows = [];
+            foreach ($questions as $aq) {
+                $rows[] = [
+                    'Chapter'    => trim((string) ($aq['Chapter'] ?? '')),
+                    'Category'   => trim((string) ($aq['Category'] ?? '')),
+                    'Marks'      => trim((string) ($aq['Marks'] ?? '')),
+                    'Difficulty' => trim((string) ($aq['Difficulty'] ?? '')),
+                ];
+            }
+            return $rows;
+        }
+
+        function normalizeQbCacheKey(string $path): string
+        {
+            clearstatcache(true, $path);
+            $real = realpath($path);
+            $norm = str_replace('\\', '/', $real !== false ? $real : $path);
+            return DIRECTORY_SEPARATOR === '\\' ? strtolower($norm) : $norm;
+        }
+
+        function getQbSqlitePdo(): ?PDO
+        {
+            static $pdo = null;
+            static $failed = false;
+            if ($failed) {
+                return null;
+            }
+            if ($pdo instanceof PDO) {
+                return $pdo;
+            }
+            if (! class_exists('PDO') || ! extension_loaded('pdo_sqlite')) {
+                $failed = true;
+                return null;
+            }
+
+            global $dataRoot;
+            $dbPath = $dataRoot . '/qb.sqlite';
+            try {
+                $pdo = new PDO('sqlite:' . $dbPath, null, null, [
+                    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                ]);
+                $pdo->exec('PRAGMA journal_mode = WAL');
+                $pdo->exec('PRAGMA synchronous = NORMAL');
+                $pdo->exec('PRAGMA foreign_keys = ON');
+                $pdo->exec('PRAGMA busy_timeout = 5000');
+                $pdo->exec(
+                    'CREATE TABLE IF NOT EXISTS cached_banks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        file_path TEXT NOT NULL UNIQUE,
+                        file_mtime INTEGER NOT NULL,
+                        file_size INTEGER NOT NULL,
+                        col_map_json TEXT NOT NULL,
+                        synced_at TEXT NOT NULL
+                    )'
+                );
+                $pdo->exec(
+                    'CREATE TABLE IF NOT EXISTS cached_questions (
+                        bank_id INTEGER NOT NULL,
+                        q_index INTEGER NOT NULL,
+                        excel_row INTEGER NOT NULL,
+                        qno TEXT NOT NULL DEFAULT "",
+                        chapter TEXT NOT NULL DEFAULT "",
+                        category TEXT NOT NULL DEFAULT "",
+                        marks TEXT NOT NULL DEFAULT "",
+                        difficulty TEXT NOT NULL DEFAULT "",
+                        question_html TEXT NOT NULL DEFAULT "",
+                        option_a TEXT NOT NULL DEFAULT "",
+                        option_b TEXT NOT NULL DEFAULT "",
+                        option_c TEXT NOT NULL DEFAULT "",
+                        option_d TEXT NOT NULL DEFAULT "",
+                        correct_option TEXT NOT NULL DEFAULT "",
+                        answer_text TEXT NOT NULL DEFAULT "",
+                        answer_val TEXT NOT NULL DEFAULT "",
+                        col_map_json TEXT NOT NULL DEFAULT "{}",
+                        PRIMARY KEY (bank_id, q_index),
+                        FOREIGN KEY (bank_id) REFERENCES cached_banks(id) ON DELETE CASCADE
+                    )'
+                );
+                $pdo->exec('CREATE INDEX IF NOT EXISTS idx_cq_bank_row ON cached_questions(bank_id, excel_row)');
+                $pdo->exec('CREATE INDEX IF NOT EXISTS idx_cq_filters ON cached_questions(bank_id, category, marks, chapter, difficulty)');
+                return $pdo;
+            } catch (Throwable $e) {
+                error_log('SQLite QB cache unavailable: ' . $e->getMessage());
+                $pdo    = null;
+                $failed = true;
+                return null;
+            }
+        }
+
+        function loadQuestionBankFromXlsx(string $path): array
         {
             if (! class_exists('ZipArchive')) {
                 throw new RuntimeException('PHP zip extension (ZipArchive) is not enabled.');
@@ -685,6 +777,248 @@
                 ];
             }
             return $questions;
+        }
+
+        function syncQuestionBankToSqlite(string $path, ?array $preloadedQuestions = null): array
+        {
+            $questions = $preloadedQuestions !== null ? array_values($preloadedQuestions) : loadQuestionBankFromXlsx($path);
+            $pdo       = getQbSqlitePdo();
+            if (! $pdo) {
+                return $questions;
+            }
+
+            try {
+                $cacheKey   = normalizeQbCacheKey($path);
+                $mtime      = (int) @filemtime($path);
+                $size       = (int) @filesize($path);
+                $defaultMap = isset($questions[0]['_ColMap']) ? json_encode($questions[0]['_ColMap']) : '{}';
+
+                $pdo->beginTransaction();
+
+                $stmt = $pdo->prepare('SELECT id FROM cached_banks WHERE file_path = ?');
+                $stmt->execute([$cacheKey]);
+                $bankId = $stmt->fetchColumn();
+
+                if ($bankId !== false) {
+                    $bankId = (int) $bankId;
+                    $pdo->prepare('UPDATE cached_banks SET file_mtime = ?, file_size = ?, col_map_json = ?, synced_at = ? WHERE id = ?')
+                        ->execute([$mtime, $size, $defaultMap, date('Y-m-d H:i:s'), $bankId]);
+                    $pdo->prepare('DELETE FROM cached_questions WHERE bank_id = ?')->execute([$bankId]);
+                } else {
+                    $pdo->prepare('INSERT INTO cached_banks (file_path, file_mtime, file_size, col_map_json, synced_at) VALUES (?, ?, ?, ?, ?)')
+                        ->execute([$cacheKey, $mtime, $size, $defaultMap, date('Y-m-d H:i:s')]);
+                    $bankId = (int) $pdo->lastInsertId();
+                }
+
+                $insertStmt = $pdo->prepare(
+                    'INSERT INTO cached_questions (
+                        bank_id, q_index, excel_row, qno, chapter, category, marks, difficulty,
+                        question_html, option_a, option_b, option_c, option_d,
+                        correct_option, answer_text, answer_val, col_map_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                );
+
+                foreach ($questions as $idx => $q) {
+                    $colMapJson = isset($q['_ColMap']) ? json_encode($q['_ColMap']) : $defaultMap;
+                    $insertStmt->execute([
+                        $bankId,
+                        (int) $idx,
+                        (int) ($q['_ExcelRow'] ?? 0),
+                        (string) ($q['QNo'] ?? ''),
+                        (string) ($q['Chapter'] ?? ''),
+                        (string) ($q['Category'] ?? ''),
+                        (string) ($q['Marks'] ?? ''),
+                        (string) ($q['Difficulty'] ?? ''),
+                        (string) ($q['Question'] ?? ''),
+                        (string) ($q['OptionA'] ?? ''),
+                        (string) ($q['OptionB'] ?? ''),
+                        (string) ($q['OptionC'] ?? ''),
+                        (string) ($q['OptionD'] ?? ''),
+                        (string) ($q['CorrectOption'] ?? ''),
+                        (string) ($q['AnswerText'] ?? ''),
+                        (string) ($q['Answer'] ?? ''),
+                        $colMapJson,
+                    ]);
+                }
+
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                error_log('SQLite QB sync failed (' . basename($path) . '): ' . $e->getMessage());
+            }
+
+            return $questions;
+        }
+
+        function updateCachedQuestionInSqlite(string $path, int $qIndex, array $q): void
+        {
+            $pdo = getQbSqlitePdo();
+            if (! $pdo) {
+                return;
+            }
+            try {
+                $cacheKey = normalizeQbCacheKey($path);
+                $mtime    = (int) @filemtime($path);
+                $size     = (int) @filesize($path);
+
+                $stmt = $pdo->prepare('SELECT id FROM cached_banks WHERE file_path = ?');
+                $stmt->execute([$cacheKey]);
+                $bankId = $stmt->fetchColumn();
+                if ($bankId === false) {
+                    syncQuestionBankToSqlite($path);
+                    return;
+                }
+                $bankId = (int) $bankId;
+
+                $colMapJson = isset($q['_ColMap']) ? json_encode($q['_ColMap']) : '{}';
+                $pdo->beginTransaction();
+                $pdo->prepare(
+                    'INSERT INTO cached_questions (
+                        bank_id, q_index, excel_row, qno, chapter, category, marks, difficulty,
+                        question_html, option_a, option_b, option_c, option_d,
+                        correct_option, answer_text, answer_val, col_map_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(bank_id, q_index) DO UPDATE SET
+                        excel_row = excluded.excel_row,
+                        qno = excluded.qno,
+                        chapter = excluded.chapter,
+                        category = excluded.category,
+                        marks = excluded.marks,
+                        difficulty = excluded.difficulty,
+                        question_html = excluded.question_html,
+                        option_a = excluded.option_a,
+                        option_b = excluded.option_b,
+                        option_c = excluded.option_c,
+                        option_d = excluded.option_d,
+                        correct_option = excluded.correct_option,
+                        answer_text = excluded.answer_text,
+                        answer_val = excluded.answer_val,
+                        col_map_json = excluded.col_map_json'
+                )->execute([
+                    $bankId,
+                    $qIndex,
+                    (int) ($q['_ExcelRow'] ?? 0),
+                    (string) ($q['QNo'] ?? ''),
+                    (string) ($q['Chapter'] ?? ''),
+                    (string) ($q['Category'] ?? ''),
+                    (string) ($q['Marks'] ?? ''),
+                    (string) ($q['Difficulty'] ?? ''),
+                    (string) ($q['Question'] ?? ''),
+                    (string) ($q['OptionA'] ?? ''),
+                    (string) ($q['OptionB'] ?? ''),
+                    (string) ($q['OptionC'] ?? ''),
+                    (string) ($q['OptionD'] ?? ''),
+                    (string) ($q['CorrectOption'] ?? ''),
+                    (string) ($q['AnswerText'] ?? ''),
+                    (string) ($q['Answer'] ?? ''),
+                    $colMapJson,
+                ]);
+                $pdo->prepare('UPDATE cached_banks SET file_mtime = ?, file_size = ?, synced_at = ? WHERE id = ?')
+                    ->execute([$mtime, $size, date('Y-m-d H:i:s'), $bankId]);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                error_log('SQLite QB row update failed (' . basename($path) . '): ' . $e->getMessage());
+            }
+        }
+
+        function deleteCachedBankFromSqlite(string $path): void
+        {
+            $pdo = getQbSqlitePdo();
+            if (! $pdo) {
+                return;
+            }
+            try {
+                $norm = str_replace('\\', '/', $path);
+                $key1 = DIRECTORY_SEPARATOR === '\\' ? strtolower($norm) : $norm;
+                $key2 = normalizeQbCacheKey($path);
+                $stmt = $pdo->prepare('DELETE FROM cached_banks WHERE file_path = ? OR file_path = ?');
+                $stmt->execute([$key1, $key2]);
+            } catch (Throwable $e) {
+                error_log('SQLite QB cache delete failed: ' . $e->getMessage());
+            }
+        }
+
+        function loadQuestionBank(string $path): array
+        {
+            if (! class_exists('ZipArchive')) {
+                throw new RuntimeException('PHP zip extension (ZipArchive) is not enabled.');
+            }
+            clearstatcache(true, $path);
+            if (! is_file($path) || ! is_readable($path)) {
+                return loadQuestionBankFromXlsx($path);
+            }
+
+            $pdo = getQbSqlitePdo();
+            if (! $pdo) {
+                return loadQuestionBankFromXlsx($path);
+            }
+
+            try {
+                $cacheKey = normalizeQbCacheKey($path);
+                $mtime    = (int) @filemtime($path);
+                $size     = (int) @filesize($path);
+
+                $stmt = $pdo->prepare('SELECT id, file_mtime, file_size, col_map_json FROM cached_banks WHERE file_path = ?');
+                $stmt->execute([$cacheKey]);
+                $bankRow = $stmt->fetch();
+
+                if ($bankRow && (int) $bankRow['file_mtime'] === $mtime && (int) $bankRow['file_size'] === $size) {
+                    $qStmt = $pdo->prepare(
+                        'SELECT q_index, excel_row, qno, chapter, category, marks, difficulty,
+                                question_html, option_a, option_b, option_c, option_d,
+                                correct_option, answer_text, answer_val, col_map_json
+                         FROM cached_questions
+                         WHERE bank_id = ?
+                         ORDER BY q_index ASC'
+                    );
+                    $qStmt->execute([(int) $bankRow['id']]);
+                    $rows = $qStmt->fetchAll();
+
+                    $lastMapJson = (string) ($bankRow['col_map_json'] ?? '{}');
+                    $decodedMap  = json_decode($lastMapJson, true);
+                    if (! is_array($decodedMap)) {
+                        $decodedMap = [];
+                    }
+
+                    $questions = [];
+                    foreach ($rows as $row) {
+                        $rowMapJson = (string) ($row['col_map_json'] ?? '{}');
+                        if ($rowMapJson !== $lastMapJson) {
+                            $lastMapJson = $rowMapJson;
+                            $tmpMap      = json_decode($rowMapJson, true);
+                            $decodedMap  = is_array($tmpMap) ? $tmpMap : [];
+                        }
+                        $questions[(int) $row['q_index']] = [
+                            'Chapter'       => (string) $row['chapter'],
+                            'QNo'           => (string) $row['qno'],
+                            'Category'      => (string) $row['category'],
+                            'Marks'         => (string) $row['marks'],
+                            'Difficulty'    => (string) $row['difficulty'],
+                            'Question'      => (string) $row['question_html'],
+                            'OptionA'       => (string) $row['option_a'],
+                            'OptionB'       => (string) $row['option_b'],
+                            'OptionC'       => (string) $row['option_c'],
+                            'OptionD'       => (string) $row['option_d'],
+                            'CorrectOption' => (string) $row['correct_option'],
+                            'AnswerText'    => (string) $row['answer_text'],
+                            'Answer'        => (string) $row['answer_val'],
+                            '_ExcelRow'     => (int) $row['excel_row'],
+                            '_ColMap'       => $decodedMap,
+                        ];
+                    }
+                    return $questions;
+                }
+            } catch (Throwable $e) {
+                error_log('SQLite QB cache read failed (' . basename($path) . '): ' . $e->getMessage());
+                return loadQuestionBankFromXlsx($path);
+            }
+
+            return syncQuestionBankToSqlite($path);
         }
 
         function csrfToken(): string
@@ -1190,6 +1524,7 @@
                     if (! @rename($realBankPath, $trashTarget)) {
                         throw new RuntimeException('The Question Bank file could not be moved to the trash_bin.');
                     }
+                    deleteCachedBankFromSqlite($realBankPath);
 
                     // Deleting the active Question Bank also clears all in-memory paper state
                     // because the basket questions belong to the deleted workbook.
@@ -1244,15 +1579,7 @@
         // Values used by the Create & Add New Question autocomplete controls.
         // They are generated from the currently selected XLSX rows so suggestions
         // always reflect the actual data in that Question Bank.
-        $newQuestionAutocompleteRows = [];
-        foreach ($questions as $aq) {
-            $newQuestionAutocompleteRows[] = [
-                'Chapter'    => trim((string) ($aq['Chapter'] ?? '')),
-                'Category'   => trim((string) ($aq['Category'] ?? '')),
-                'Marks'      => trim((string) ($aq['Marks'] ?? '')),
-                'Difficulty' => trim((string) ($aq['Difficulty'] ?? '')),
-            ];
-        }
+        $newQuestionAutocompleteRows = buildAutocompleteRows($questions);
 
         if (! isset($_SESSION['basket'])) {
             $_SESSION['basket'] = [];
@@ -2205,11 +2532,18 @@
                         }
 
                         IOFactory::createWriter($spreadsheet, 'Xlsx')->save($path);
-                        $questions                   = loadQuestionBank($path);
-                        $newQuestionAutocompleteRows = [];
-                        foreach ($questions as $aq) {
-                    $newQuestionAutocompleteRows[] = ['Chapter' => trim((string) ($aq['Chapter'] ?? '')), 'Category' => trim((string) ($aq['Category'] ?? '')), 'Marks' => trim((string) ($aq['Marks'] ?? '')), 'Difficulty' => trim((string) ($aq['Difficulty'] ?? ''))];
+                        if ($metaField === 'Difficulty' || $metaField === 'Marks') {
+                    $questions[$idToSave][$columnKey] = $newValue;
+                    updateCachedQuestionInSqlite($path, $idToSave, $questions[$idToSave]);
+                        } else {
+                    foreach ($questions as $qIdx => $bankQ) {
+                        if (trim((string) ($bankQ[$columnKey] ?? '')) === $oldValue) {
+                            $questions[$qIdx][$columnKey] = $newValue;
                         }
+                    }
+                    $questions = syncQuestionBankToSqlite($path, $questions);
+                        }
+                        $newQuestionAutocompleteRows = buildAutocompleteRows($questions);
 
                         $justEditedBankId = $idToSave;
                         $message          = ($metaField === 'Difficulty' || $metaField === 'Marks')
@@ -2263,16 +2597,13 @@
                         }
                     }
 
-                    $questions                   = loadQuestionBank($path);
-                    $newQuestionAutocompleteRows = [];
-                    foreach ($questions as $aq) {
-                        $newQuestionAutocompleteRows[] = [
-                            'Chapter'    => trim((string) ($aq['Chapter'] ?? '')),
-                            'Category'   => trim((string) ($aq['Category'] ?? '')),
-                            'Marks'      => trim((string) ($aq['Marks'] ?? '')),
-                            'Difficulty' => trim((string) ($aq['Difficulty'] ?? '')),
-                        ];
+                    foreach ($questions as $qIdx => $bankQ) {
+                        if (trim((string) ($bankQ['Chapter'] ?? '')) === $oldChapter) {
+                            $questions[$qIdx]['Chapter'] = $newChapter;
+                        }
                     }
+                    $questions                   = syncQuestionBankToSqlite($path, $questions);
+                    $newQuestionAutocompleteRows = buildAutocompleteRows($questions);
                     $justEditedBankId = $idToSave;
                     $message          = 'Chapter updated successfully.';
                     $messageType      = 'success';
@@ -2372,19 +2703,10 @@
                     $_SESSION['basket'][$idToSave]['Difficulty'] = $newDiff;
                         }
 
-                        // Reload the bank from the saved XLSX so every part of the page,
-                        // including Create & Add New Questions autocomplete, uses the
-                        // freshly edited values instead of the pre-edit snapshot.
-                        $questions                   = loadQuestionBank($path);
-                        $newQuestionAutocompleteRows = [];
-                        foreach ($questions as $aq) {
-                    $newQuestionAutocompleteRows[] = [
-                        'Chapter'    => trim((string) ($aq['Chapter'] ?? '')),
-                        'Category'   => trim((string) ($aq['Category'] ?? '')),
-                        'Marks'      => trim((string) ($aq['Marks'] ?? '')),
-                        'Difficulty' => trim((string) ($aq['Difficulty'] ?? '')),
-                    ];
-                        }
+                        // Update SQLite cache directly for this edited question row
+                        // and keep autocomplete values synchronized without re-parsing XLSX.
+                        updateCachedQuestionInSqlite($path, $idToSave, $questions[$idToSave]);
+                        $newQuestionAutocompleteRows = buildAutocompleteRows($questions);
 
                         $editBankId       = null;
                         $justEditedBankId = $idToSave;
@@ -2540,20 +2862,40 @@
                     $messageType            = 'success';
                     $keepCreateQuestionOpen = true;
 
-                    // Reload the questions array so the UI updates immediately.
-                    // Rebuild the autocomplete source from the freshly saved XLSX so
-                    // the newly entered Chapter, Category, Marks and Difficulty are
-                    // available immediately when the form is rendered again.
-                    $questions                   = loadQuestionBank($path);
-                    $newQuestionAutocompleteRows = [];
-                    foreach ($questions as $aq) {
-                        $newQuestionAutocompleteRows[] = [
-                    'Chapter'    => trim((string) ($aq['Chapter'] ?? '')),
-                    'Category'   => trim((string) ($aq['Category'] ?? '')),
-                    'Marks'      => trim((string) ($aq['Marks'] ?? '')),
-                    'Difficulty' => trim((string) ($aq['Difficulty'] ?? '')),
-                        ];
+                    // Update memory and SQLite cache directly so the UI and
+                    // Create & Add New Question autocomplete reflect the new row immediately.
+                    $ansToSync = $newAnswer !== '' ? $newAnswer : $newCorrectOpt;
+                    $newRowItem = [
+                        'Chapter'       => $newChapter,
+                        'QNo'           => $newQno,
+                        'Category'      => $newCategory,
+                        'Marks'         => $newMarks,
+                        'Difficulty'    => $newDifficulty,
+                        'Question'      => trim((string) $newQuestion),
+                        'OptionA'       => $newOptA,
+                        'OptionB'       => $newOptB,
+                        'OptionC'       => $newOptC,
+                        'OptionD'       => $newOptD,
+                        'CorrectOption' => $newCorrectOpt !== '' ? $newCorrectOpt : $ansToSync,
+                        'AnswerText'    => $newAnswer !== '' ? $newAnswer : $ansToSync,
+                        'Answer'        => $ansToSync,
+                        '_ExcelRow'     => $nextRow,
+                        '_ColMap'       => $colMap,
+                    ];
+
+                    if (trim(strip_tags($newRowItem['Question'])) !== '') {
+                        if ($isFirstQuestionNewFile) {
+                            $questions = [$newRowItem];
+                            $questions = syncQuestionBankToSqlite($path, $questions);
+                        } else {
+                            $questions[] = $newRowItem;
+                            $newIndex    = (int) array_key_last($questions);
+                            updateCachedQuestionInSqlite($path, $newIndex, $newRowItem);
+                        }
+                    } else {
+                        $questions = syncQuestionBankToSqlite($path);
                     }
+                    $newQuestionAutocompleteRows = buildAutocompleteRows($questions);
 
                 } catch (Throwable $e) {
                     $message = ($e instanceof InvalidArgumentException)
@@ -2987,6 +3329,52 @@ button { font-family: Cambria, "Cambria Math", serif; padding: 5px 10px; cursor:
     margin-left: auto !important;
     width: auto !important;
     flex: 0 0 auto !important;
+}
+.quick-search-wrap {
+    position: relative;
+    flex: 1 1 220px;
+    max-width: 460px;
+    min-width: 0;
+}
+#quick-search-input {
+    width: 100%;
+    margin: 0;
+    padding: 6px 28px 6px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 14px;
+    background: #ffffff;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+#quick-search-input:focus {
+    outline: none;
+    border-color: #1976d2;
+    box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.15);
+}
+.quick-search-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: transparent;
+    border: 0;
+    color: #64748b;
+    font-size: 18px;
+    line-height: 1;
+    padding: 2px 5px;
+    cursor: pointer;
+    width: auto;
+}
+.quick-search-clear:hover {
+    color: #0f172a;
+}
+.available-stat-subtext {
+    font-size: 12.5px;
+    font-weight: normal;
+    color: #475569;
+    margin: 2px 0 0;
+    display: block;
 }
 
 /* Collapsible & Editable Basket Section Header Styles */
@@ -3747,6 +4135,25 @@ button.bp-inline-link:hover {
 .welcome-quick-link:hover {
     background: #e2e8f0;
 }
+.available-qb-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 14px;
+    font-weight: bold;
+    color: #334155;
+    min-width: 0;
+    max-width: 100%;
+}
+.available-qb-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.available-qb-count {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
 .table-responsive { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #ddd; border-radius: 4px; margin-bottom: 8px; box-sizing: border-box; background: #fff; }
 
 /* --- SMARTPHONE RESPONSIVE OVERRIDES --- */
@@ -3762,6 +4169,7 @@ button.bp-inline-link:hover {
     .welcome-hub-title { font-size: 19px; }
     .welcome-grid { grid-template-columns: 1fr; }
     .welcome-menu-cta { width: 100%; justify-content: center; }
+    .available-qb-label { font-size: 12.5px; }
     .top-row { flex-direction: column; }
     .top-row .box { flex: 1 1 100%; }
     .grid { grid-template-columns: 1fr !important; }
@@ -3789,6 +4197,15 @@ button.bp-inline-link:hover {
     }
     .bulk-action-bar .stat {
         margin-right: auto !important;
+    }
+    .quick-search-wrap {
+        flex: 1 1 auto;
+        max-width: none;
+        min-width: 0;
+    }
+    #quick-search-input {
+        font-size: 13.5px;
+        padding: 5px 26px 5px 8px;
     }
     .bulk-action-btn {
         margin-left: auto !important;
@@ -3858,6 +4275,22 @@ button.bp-inline-link:hover {
     const canEditBasketQuestions = <?php echo canEditBasketQuestions() ? 'true' : 'false' ?>;
     const currentDate = "<?php echo date('Y-m-d') ?>";
     const newQuestionAutocompleteRows = <?php echo json_encode($newQuestionAutocompleteRows, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
+
+    function swapAvailableQuestionsDom(doc) {
+        if (!doc) return false;
+        const newSection = doc.getElementById('available-questions-section');
+        const curSection = document.getElementById('available-questions-section');
+        const newTable = doc.getElementById('available-questions-table');
+        const curTable = document.getElementById('available-questions-table');
+        const newPagination = doc.getElementById('available-questions-pagination');
+        const curPagination = document.getElementById('available-questions-pagination');
+        if (!newTable || !curTable) return false;
+
+        if (newSection && curSection) curSection.innerHTML = newSection.innerHTML;
+        curTable.innerHTML = newTable.innerHTML;
+        if (newPagination && curPagination) curPagination.innerHTML = newPagination.innerHTML;
+        return true;
+    }
 
     function flashHighlightRow(row) {
         if (!row) return;
@@ -3938,29 +4371,23 @@ button.bp-inline-link:hover {
                 const parser = new DOMParser();
                 const doc = parser.parseFromString(html, 'text/html');
 
-                const newSection = doc.getElementById('available-questions-section');
-                const curSection = document.getElementById('available-questions-section');
-                const newStat = doc.getElementById('available-questions-stat');
-                const curStat = document.getElementById('available-questions-stat');
                 const newTable = doc.getElementById('available-questions-table');
                 const curTable = document.getElementById('available-questions-table');
-                const newPagination = doc.getElementById('available-questions-pagination');
-                const curPagination = document.getElementById('available-questions-pagination');
-
                 if (!newTable || !curTable) {
                     window.location.href = url.toString();
                     return;
                 }
 
-                if (newSection && curSection) curSection.innerHTML = newSection.innerHTML;
-                if (newStat && curStat) curStat.innerHTML = newStat.innerHTML;
-                curTable.innerHTML = newTable.innerHTML;
-                if (newPagination && curPagination) curPagination.innerHTML = newPagination.innerHTML;
+                swapAvailableQuestionsDom(doc);
 
                 const filtersCleared = newTable.dataset.filtersCleared === '1';
                 const resolvedPage = newTable.dataset.resolvedPage || '1';
 
                 if (filtersCleared) {
+                    const quickInput = document.getElementById('quick-search-input');
+                    const quickClear = document.getElementById('quick-search-clear');
+                    if (quickInput) quickInput.value = '';
+                    if (quickClear) quickClear.style.display = 'none';
                     const filterForm = document.getElementById('filter-form');
                     const newFilterForm = doc.getElementById('filter-form');
                     if (filterForm) {
@@ -4726,8 +5153,13 @@ button.bp-inline-link:hover {
 <div id="available-questions-section" tabindex="-1" style="margin-bottom: 10px; outline: none;">
     <h2 style="margin: 0;">1. Available Questions</h2>
     <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 4px;">
-        <div style="font-size: 16px; font-weight: bold; color: #1e293b;">
-            QB: <?php echo $isCreatingNewBank ? '<span style="color:#0e7490;">New Question Bank (Unsaved XLSX)</span>' : h($selectedBank ?: 'None') ?> (<?php echo count($questions) ?>)
+        <div class="available-qb-label" title="<?php echo h($isCreatingNewBank ? 'New Question Bank (Unsaved XLSX)' : ($selectedBank ?: 'None')) ?>">
+            <?php if ($isCreatingNewBank): ?>
+                <span class="available-qb-name" style="color:#0e7490;">New Question Bank (Unsaved XLSX)</span>
+            <?php else: ?>
+                <span class="available-qb-name"><?php echo h($selectedBank ?: 'None') ?></span>
+            <?php endif; ?>
+            <span class="available-qb-count">(<?php echo count($questions) ?>)</span>
         </div>
         <?php if ($questions): ?>
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto;">
@@ -4860,14 +5292,31 @@ button.bp-inline-link:hover {
 </form>
 
 <div class="bulk-action-bar">
-    <div class="stat" id="available-questions-stat" style="margin:0;">Showing <?php echo count($paginated) ?> of <?php echo $total ?> filtered questions</div>
+    <div class="quick-search-wrap">
+        <input type="text"
+               id="quick-search-input"
+               value="<?php echo h($searchQuery) ?>"
+               placeholder="🔍 Quick search Q.No, question, chapter..."
+               autocomplete="off"
+               aria-label="Quick search in question bank">
+        <button type="button"
+                id="quick-search-clear"
+                class="quick-search-clear"
+                title="Clear search"
+                aria-label="Clear search"
+                style="<?php echo $searchQuery !== '' ? '' : 'display:none;' ?>"
+                onclick="clearQuickSearch()">&times;</button>
+    </div>
     <button form="bulk-form" name="bulk_add" class="primary bulk-action-btn">+ Add Selected</button>
 </div>
 
 <div class="table-responsive">
     <table id="available-questions-table" data-filters-cleared="<?php echo $locateClearedFilters ? '1' : '0' ?>" data-resolved-page="<?php echo (int) $page ?>">
     <tr>
-        <th>Question Details</th>
+        <th>
+            <div>Question Details</div>
+            <div class="stat available-stat-subtext" id="available-questions-stat">Showing <?php echo count($paginated) ?> of <?php echo $total ?> filtered questions</div>
+        </th>
         <th style="width: 80px; text-align: center; vertical-align: bottom;">
             <div style="margin-bottom: 4px; font-size: 13px;">Select All</div>
             <input type="checkbox" id="select-all-bank" title="Select All">
@@ -7059,45 +7508,97 @@ document.addEventListener("DOMContentLoaded", function() {
     });
 
     let searchTimeout = null;
+    let liveSearchSeq = 0;
     const searchInput = document.getElementById('search-input');
+    const quickSearchInput = document.getElementById('quick-search-input');
+    const quickSearchClear = document.getElementById('quick-search-clear');
     const filterForm = document.getElementById('filter-form');
+
+    function updateQuickSearchClearVisibility(val) {
+        if (quickSearchClear) {
+            quickSearchClear.style.display = (val && val !== '') ? 'inline-block' : 'none';
+        }
+    }
+
+    function executeLiveBankSearch(rawValue) {
+        if (!filterForm) return;
+        const seq = ++liveSearchSeq;
+        const url = new URL(window.location.href);
+        if (activeBankName !== '') {
+            url.searchParams.set('bank', activeBankName);
+        }
+        const formData = new FormData(filterForm);
+        for (const [key, value] of formData.entries()) {
+            url.searchParams.set(key, value);
+        }
+        url.searchParams.set('search', rawValue);
+        url.searchParams.set('keep_basket', '1');
+        url.searchParams.set('page', '1');
+
+        const table = document.getElementById('available-questions-table');
+        if (table) table.style.opacity = '0.5';
+
+        fetch(url.toString())
+            .then(response => response.text())
+            .then(html => {
+                if (seq !== liveSearchSeq) return;
+                const parser = new DOMParser();
+                const doc = parser.parseFromString(html, 'text/html');
+
+                if (swapAvailableQuestionsDom(doc)) {
+                    url.searchParams.delete('keep_basket');
+                    window.history.replaceState({}, '', url);
+                    if (typeof initCkEditors === 'function') {
+                        initCkEditors();
+                    }
+                }
+
+                if (table) table.style.opacity = '1';
+            })
+            .catch(() => {
+                if (table) table.style.opacity = '1';
+            });
+    }
+
+    function handleDynamicSearchInput(sourceEl, delayMs = 300) {
+        const val = sourceEl.value;
+        if (searchInput && sourceEl !== searchInput) searchInput.value = val;
+        if (quickSearchInput && sourceEl !== quickSearchInput) quickSearchInput.value = val;
+        updateQuickSearchClearVisibility(val);
+        clearTimeout(searchTimeout);
+        searchTimeout = setTimeout(() => {
+            executeLiveBankSearch(val);
+        }, delayMs);
+    }
+
+    window.clearQuickSearch = function() {
+        if (quickSearchInput) quickSearchInput.value = '';
+        if (searchInput) searchInput.value = '';
+        updateQuickSearchClearVisibility('');
+        clearTimeout(searchTimeout);
+        executeLiveBankSearch('');
+        if (quickSearchInput) quickSearchInput.focus();
+    };
 
     if (searchInput && filterForm) {
         searchInput.addEventListener('input', function() {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => {
-                const url = new URL(window.location.href);
-                const formData = new FormData(filterForm);
+            handleDynamicSearchInput(searchInput, 300);
+        });
+    }
 
-                for (const [key, value] of formData.entries()) {
-                    url.searchParams.set(key, value);
-                }
-                url.searchParams.set('page', 1);
-
-                const table = document.getElementById('available-questions-table');
-                if (table) table.style.opacity = '0.5';
-
-                fetch(url)
-                    .then(response => response.text())
-                    .then(html => {
-                        const parser = new DOMParser();
-                        const doc = parser.parseFromString(html, 'text/html');
-
-                        const newStat = doc.getElementById('available-questions-stat');
-                        const newTable = doc.getElementById('available-questions-table');
-                        const newPagination = doc.getElementById('available-questions-pagination');
-
-                        if (newStat && newTable && newPagination) {
-                            document.getElementById('available-questions-stat').innerHTML = newStat.innerHTML;
-                            document.getElementById('available-questions-table').innerHTML = newTable.innerHTML;
-                            document.getElementById('available-questions-pagination').innerHTML = newPagination.innerHTML;
-                            window.history.replaceState({}, '', url);
-                            initCkEditors();
-                        }
-
-                        if (table) table.style.opacity = '1';
-                    });
-            }, 350);
+    if (quickSearchInput && filterForm) {
+        quickSearchInput.addEventListener('input', function() {
+            handleDynamicSearchInput(quickSearchInput, 260);
+        });
+        quickSearchInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                clearTimeout(searchTimeout);
+                executeLiveBankSearch(quickSearchInput.value);
+            } else if (e.key === 'Escape' && quickSearchInput.value !== '') {
+                e.preventDefault();
+                clearQuickSearch();
+            }
         });
     }
 
