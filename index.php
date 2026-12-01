@@ -3599,6 +3599,154 @@ button.bp-inline-link:hover {
     font-size: 13px;
     background: #f8fafc;
 }
+.welcome-hub {
+    max-width: 920px;
+    margin: 18px auto 24px;
+    padding: 24px 26px;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    border: 1px solid #cbd5e1;
+    border-top: 4px solid #1976d2;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+    box-sizing: border-box;
+}
+.welcome-hub-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+.welcome-hub-title {
+    margin: 0 0 6px;
+    font-size: 22px;
+    color: #0f172a;
+}
+.welcome-hub-subtitle {
+    margin: 0;
+    color: #475569;
+    font-size: 15px;
+    line-height: 1.45;
+}
+.welcome-menu-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 16px;
+    border-radius: 8px;
+    background: #1e293b;
+    color: #ffffff;
+    border: 1px solid #334155;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+    transition: background 0.15s ease, transform 0.1s ease;
+    white-space: nowrap;
+}
+.welcome-menu-cta:hover {
+    background: #334155;
+    transform: translateY(-1px);
+}
+.welcome-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+}
+.welcome-stat-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: #eef2ff;
+    border: 1px solid #c7d2fe;
+    color: #1e3a8a;
+    font-size: 13px;
+}
+.welcome-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+    margin-top: 20px;
+}
+.welcome-action-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    gap: 6px;
+    padding: 16px 18px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    color: #0f172a;
+    text-decoration: none;
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease, background 0.15s ease;
+    box-sizing: border-box;
+}
+.welcome-action-card:hover {
+    border-color: #1976d2;
+    background: #f8fbff;
+    box-shadow: 0 6px 16px rgba(25, 118, 210, 0.12);
+    transform: translateY(-2px);
+}
+.welcome-action-card.primary-card {
+    border-left: 4px solid #1976d2;
+    background: linear-gradient(180deg, #ffffff 0%, #f0f7ff 100%);
+}
+.welcome-action-icon {
+    font-size: 22px;
+    line-height: 1;
+}
+.welcome-action-heading {
+    font-size: 16px;
+    font-weight: bold;
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    gap: 8px;
+}
+.welcome-action-arrow {
+    color: #1976d2;
+    font-size: 15px;
+}
+.welcome-action-desc {
+    font-size: 13.5px;
+    font-weight: normal;
+    color: #475569;
+    line-height: 1.4;
+}
+.welcome-quick-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid #e2e8f0;
+}
+.welcome-quick-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 7px;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    color: #1e293b;
+    text-decoration: none;
+    font-size: 13.5px;
+    font-weight: bold;
+}
+.welcome-quick-link:hover {
+    background: #e2e8f0;
+}
 .table-responsive { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #ddd; border-radius: 4px; margin-bottom: 8px; box-sizing: border-box; background: #fff; }
 
 /* --- SMARTPHONE RESPONSIVE OVERRIDES --- */
@@ -3610,6 +3758,10 @@ button.bp-inline-link:hover {
     .app-header-bar h1 { font-size: 18px; line-height: 1.2; }
     .app-header-controls { gap: 8px; margin-left: auto; min-width: 0; }
     .app-user-badge { font-size: 13px; padding: 5px 8px; max-width: calc(100vw - 88px); }
+    .welcome-hub { padding: 15px; margin: 10px auto 16px; }
+    .welcome-hub-title { font-size: 19px; }
+    .welcome-grid { grid-template-columns: 1fr; }
+    .welcome-menu-cta { width: 100%; justify-content: center; }
     .top-row { flex-direction: column; }
     .top-row .box { flex: 1 1 100%; }
     .grid { grid-template-columns: 1fr !important; }
@@ -4481,6 +4633,75 @@ button.bp-inline-link:hover {
             </table>
         </div>
     </div>
+<?php endif; ?>
+
+<?php if (! $questions && $selectedBank === '' && ! $isCreatingNewBank && empty($basket)): ?>
+<div class="welcome-hub" role="region" aria-label="Workspace Getting Started">
+    <div class="welcome-hub-top">
+        <div>
+            <h2 class="welcome-hub-title">Welcome, <?php echo h($loggedInUser['display_name']) ?></h2>
+            <p class="welcome-hub-subtitle">
+                <?php if ($activeOwnerId !== (int) $loggedInUser['id']): ?>
+                    Active Workspace: <b><?php echo h($activeOwner['display_name']) ?></b> (<?php echo h($activeOwner['subject']) ?>).
+                <?php elseif (trim((string) ($activeOwner['subject'] ?? '')) !== ''): ?>
+                    Subject: <b><?php echo h($activeOwner['subject']) ?></b>.
+                <?php endif; ?>
+                Select an action below or open the <b>Menu (☰)</b> at the top right to continue.
+            </p>
+            <div class="welcome-stats">
+                <span class="welcome-stat-pill">📚 Question Banks: <b><?php echo count($questionBanks) ?></b></span>
+                <span class="welcome-stat-pill">📂 Saved Papers: <b><?php echo count($savedPapersList) ?></b></span>
+            </div>
+        </div>
+        <button type="button" class="welcome-menu-cta" onclick="window.scrollTo({ top: 0, behavior: 'smooth' }); toggleAppMenu(event);">
+            ☰ Open Menu
+        </button>
+    </div>
+
+    <div class="welcome-grid">
+        <a href="#select-bank" class="welcome-action-card primary-card" onclick="openSelectBankModal(); return false;">
+            <span class="welcome-action-icon" aria-hidden="true">📚</span>
+            <span class="welcome-action-heading">
+                <span>Select Question Bank</span>
+                <span class="welcome-action-arrow" aria-hidden="true">→</span>
+            </span>
+            <span class="welcome-action-desc">
+                <?php echo count($questionBanks) > 0 ? 'Choose from ' . count($questionBanks) . ' available Excel question bank(s) to browse and select questions.' : 'No question banks found yet — create or add one to get started.' ?>
+            </span>
+        </a>
+
+        <a href="#load-paper" class="welcome-action-card" onclick="openLoadPaperModal(); return false;">
+            <span class="welcome-action-icon" aria-hidden="true">📂</span>
+            <span class="welcome-action-heading">
+                <span>Load / Manage Papers</span>
+                <span class="welcome-action-arrow" aria-hidden="true">→</span>
+            </span>
+            <span class="welcome-action-desc">
+                <?php echo count($savedPapersList) > 0 ? 'Reopen, edit, or print from ' . count($savedPapersList) . ' saved question paper(s).' : 'No saved papers yet — build a paper and save it here.' ?>
+            </span>
+        </a>
+
+        <a href="#import-create-bank" class="welcome-action-card" onclick="openImportBankModal(); return false;">
+            <span class="welcome-action-icon" aria-hidden="true">➕</span>
+            <span class="welcome-action-heading">
+                <span><?php echo isAdmin() ? 'Add / Create Question Bank' : 'Create Question Bank' ?></span>
+                <span class="welcome-action-arrow" aria-hidden="true">→</span>
+            </span>
+            <span class="welcome-action-desc">
+                <?php echo isAdmin() ? 'Import an existing .xlsx bank or create a new one using the built-in template.' : 'Start a new Excel question bank using the built-in template.' ?>
+            </span>
+        </a>
+    </div>
+
+    <div class="welcome-quick-links">
+        <span class="small" style="font-weight:bold; color:#475569; margin-right:4px;">More from Menu:</span>
+        <?php if (isAdmin()): ?>
+            <a href="#select-user" class="welcome-quick-link" onclick="openSelectUserModal(); return false;">👤 Select User</a>
+            <a href="#admin-teachers" class="welcome-quick-link" onclick="openAdminModal(); return false;">🛠️ Manage Users</a>
+        <?php endif; ?>
+        <a href="#change-password" class="welcome-quick-link" onclick="openChangePassword(); return false;">🔑 Change Password</a>
+    </div>
+</div>
 <?php endif; ?>
 
 <?php if ($questions || $selectedBank !== '' || $isCreatingNewBank): ?>
